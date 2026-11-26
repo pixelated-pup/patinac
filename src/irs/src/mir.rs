@@ -1,10 +1,11 @@
 //! The mid-level intermediate representation of Patina. Lowered from the HIR, and used for code generation.
 
+use ds::IdData;
 use slotmap::{SecondaryMap, SlotMap, new_key_type};
 
 use ident::Ident;
 
-use crate::ty::{DefId, TyId};
+use crate::ty::{DefId, FieldId, TyId};
 
 /// The mid-level intermediate representation of Patina, a CFG with no nested expressions.
 ///
@@ -287,10 +288,20 @@ impl Place {
 /// In the MIR, fields are represented by index in the order written in the source code.
 #[derive(Clone, Copy, Debug)]
 pub struct FieldAccess {
-    /// The source-code index of the field being accessed.
-    pub idx: usize,
+    /// The field being accessed.
+    pub id: FieldId,
     /// The type of the field being accessed.
     pub ty: TyId,
+}
+
+impl FieldAccess {
+    /// Construct a new [`FieldAccess`] for a raw index instead of a [`FieldId`].
+    pub fn index(index: usize, ty: TyId) -> Self {
+        Self {
+            id: IdData::new(index).into(),
+            ty,
+        }
+    }
 }
 
 /// The kinds of [literal values][Value::Lit].

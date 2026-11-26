@@ -1,5 +1,6 @@
 use std::{iter, range::Range};
 
+use ds::IdData;
 use errors::Report;
 use ident::Ident;
 use irs::{
@@ -154,7 +155,7 @@ impl LowerInfo<'_, '_, '_> {
                     .expect("ICE: Too Many Fields");
                 let mut place = self.lower_as_place(*base);
                 place.accesses.push(FieldAccess {
-                    idx: index,
+                    id: index,
                     ty: expr.ty,
                 });
                 place
@@ -197,10 +198,7 @@ impl LowerInfo<'_, '_, '_> {
                 let mut place = dst;
                 for (index, elem) in elems.iter().enumerate() {
                     let ty = self.hir.expr(*elem).ty;
-                    place.accesses.push(FieldAccess {
-                        idx: index.try_into().expect("tuple too large"),
-                        ty,
-                    });
+                    place.accesses.push(FieldAccess::index(index, ty));
                     self.lower_into_place(place.clone(), *elem);
                     place.accesses.pop();
                 }
@@ -347,10 +345,7 @@ impl LowerInfo<'_, '_, '_> {
             if self.ty_ctx.is_zst(ty) {
                 continue;
             }
-            env.accesses.push(FieldAccess {
-                idx: index.try_into().expect("tuple too large"),
-                ty,
-            });
+            env.accesses.push(FieldAccess::index(index, ty));
             self.add_stmt(mir::Stmt::Assign {
                 place: env.clone(),
                 expr: mir::Expr::Copy(Place::local(capture)),
@@ -432,10 +427,7 @@ impl LowerInfo<'_, '_, '_> {
             if self.ty_ctx.is_zst(ty) {
                 continue;
             }
-            env.accesses.push(FieldAccess {
-                idx: index.try_into().expect("tuple too large"),
-                ty,
-            });
+            env.accesses.push(FieldAccess::index(index, ty));
             self.add_stmt(mir::Stmt::Assign {
                 place: Place::local(capture),
                 expr: mir::Expr::Copy(env.clone()),

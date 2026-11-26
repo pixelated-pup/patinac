@@ -7,6 +7,7 @@ edition = "2024"
 # Internal
 ident.path = "../ident"
 errors.path = "../errors"
+ds.path = "../ds"
 irs.path = "../irs"
 # External
 slotmap = "1.1.1"

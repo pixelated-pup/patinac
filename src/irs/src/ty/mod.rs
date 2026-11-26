@@ -16,7 +16,11 @@ use itertools::Itertools as _;
 use ordermap::OrderMap;
 use slotmap::{SlotMap, new_key_type};
 
-use ds::{arena::SideArena, new_id_type, unif_table::UnifTable};
+use ds::{
+    arena::{Arena, SideArena},
+    new_id_type,
+    unif_table::UnifTable,
+};
 use ident::Ident;
 
 use crate::{ModuleId, hir::VarId, ty::layout::Layout};
@@ -57,7 +61,7 @@ impl TyContext {
         let byte = init(Ty::Byte);
         let float = init(Ty::Float);
         let bool = init(Ty::Bool);
-        let unit = init(Ty::Tuple(Vec::new()));
+        let unit = init(Ty::Tuple(Arena::new()));
 
         Self {
             store,
@@ -235,7 +239,7 @@ pub enum Ty {
     /// Truth value (`true`/`false`).
     Bool,
     /// A heterogenous tuple (compile-time length).
-    Tuple(Vec<TyId>),
+    Tuple(Arena<FieldId, TyId>),
     /// A first-class function value, implemented as a closure.
     Func(Vec<Param>, TyId),
     /// A user-defined type, such as a `record` or `union`.
@@ -245,7 +249,7 @@ pub enum Ty {
         /// Whether the type is opaque (meaning it's fields/variants are private).
         opaque: bool,
         /// The fields of the type.
-        fields: OrderMap<Ident, TyId, FoldRandomState>,
+        fields: Arena<FieldId, Field>,
         /// The ID of the type's constructor function.
         ctor: VarId,
         /// The module containing the type's definition.
@@ -259,11 +263,16 @@ pub enum Ty {
     IntVar(TyId),
 }
 
-impl Ty {
-    /// Constructs an empty [`Ty::Tuple`] for representing the Unit type.
-    pub const fn unit() -> Self {
-        Self::Tuple(vec![])
-    }
+new_id_type! {
+    /// The ID of a record or tuple field, corresponding to it's source-order index.
+    pub struct FieldId;
+}
+
+/// A named record field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Field {
+    pub ty: TyId,
+    pub ident: Ident,
 }
 
 /// A parameter of a function type.
@@ -296,7 +305,7 @@ impl Display for TyDisplay<'_> {
             Ty::Float => "Float".fmt(f),
             Ty::Bool => "Bool".fmt(f),
             Ty::Tuple(elem_tys) => {
-                let tys = elem_tys.iter().map(|id| id.display(ctx)).join(", ");
+                let tys = elem_tys.iter().map(|(_, id)| id.display(ctx)).join(", ");
                 write!(f, "({tys})")
             }
             Ty::Func(params, ret_ty) => {

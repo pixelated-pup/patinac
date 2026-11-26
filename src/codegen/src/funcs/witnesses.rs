@@ -4,7 +4,7 @@ use inkwell::{
     values::FunctionValue,
 };
 
-use irs::ty::{DefId, TyId};
+use irs::ty::{DefId, FieldId, TyId};
 
 use crate::CodegenState;
 
@@ -26,7 +26,7 @@ impl<'ctx> CodegenState<'_, 'ctx> {
     pub(crate) fn fields_drop<'fields>(
         &mut self,
         ty: TyId,
-        fields: impl IntoIterator<Item = &'fields TyId>,
+        fields: impl IntoIterator<Item = (FieldId, &'fields TyId)>,
     ) -> FunctionValue<'ctx> {
         self.func(
             &mangle::assoc_item_symbol(self.pkg, self.ty_ctx, ty, Ident::new("_drop")),
@@ -34,8 +34,8 @@ impl<'ctx> CodegenState<'_, 'ctx> {
             |this, _, [base], [entry_block]| {
                 this.builder.position_at_end(entry_block);
                 // Drop each field.
-                for (idx, &field_ty) in fields.into_iter().enumerate() {
-                    let field_ptr = this.build_field(ty, base, idx);
+                for (id, &field_ty) in fields.into_iter() {
+                    let field_ptr = this.build_field(ty, base, id);
                     this.build_drop(field_ty, field_ptr);
                 }
                 this.builder.build_return(None).unwrap();
@@ -46,7 +46,7 @@ impl<'ctx> CodegenState<'_, 'ctx> {
     pub(crate) fn fields_copy<'fields>(
         &mut self,
         ty: TyId,
-        fields: impl IntoIterator<Item = &'fields TyId>,
+        fields: impl IntoIterator<Item = (FieldId, &'fields TyId)>,
     ) -> FunctionValue<'ctx> {
         self.func(
             &mangle::assoc_item_symbol(self.pkg, self.ty_ctx, ty, Ident::new("_copy")),
@@ -57,9 +57,9 @@ impl<'ctx> CodegenState<'_, 'ctx> {
                     this.build_memcpy(ty, dst, src);
                 } else {
                     // If the fields aren't all trivial, we need to copy each one individually.
-                    for (idx, &field_ty) in fields.into_iter().enumerate() {
-                        let dst = this.build_field(ty, dst, idx);
-                        let src = this.build_field(ty, src, idx);
+                    for (id, &field_ty) in fields.into_iter() {
+                        let dst = this.build_field(ty, dst, id);
+                        let src = this.build_field(ty, src, id);
 
                         this.build_copy(field_ty, src, dst);
                     }
@@ -72,7 +72,7 @@ impl<'ctx> CodegenState<'_, 'ctx> {
     pub(crate) fn fields_equals<'fields>(
         &mut self,
         ty: TyId,
-        fields: impl IntoIterator<Item = &'fields TyId>,
+        fields: impl IntoIterator<Item = (FieldId, &'fields TyId)>,
     ) -> FunctionValue<'ctx> {
         self.func(
             &mangle::assoc_item_symbol(self.pkg, self.ty_ctx, ty, Ident::new("_eq")),
@@ -80,11 +80,11 @@ impl<'ctx> CodegenState<'_, 'ctx> {
             |this, func, [lhs, rhs], [entry_block, ne_block]| {
                 this.builder.position_at_end(entry_block);
 
-                for (idx, &field_ty) in fields.into_iter().enumerate() {
-                    let lhs = this.build_field(ty, lhs, idx);
+                for (id, &field_ty) in fields.into_iter() {
+                    let lhs = this.build_field(ty, lhs, id);
                     let lhs = this.build_read(field_ty, lhs);
 
-                    let rhs = this.build_field(ty, rhs, idx);
+                    let rhs = this.build_field(ty, rhs, id);
                     let rhs = this.build_read(field_ty, rhs);
 
                     // If the fields are equal, continue to a new block for the next comparison, else branch to the not-equal block.

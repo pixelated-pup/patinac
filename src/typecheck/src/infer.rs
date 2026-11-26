@@ -21,8 +21,8 @@ impl TypeChecker<'_, '_, '_> {
                 LitExpr::Bool(_) => self.ty_ctx.bool(),
             },
             ExprKind::Tuple(exprs) => {
-                let elem_tys = self.infer_exprs(exprs);
-                self.ty_ctx.intern_ty(Ty::Tuple(elem_tys))
+                let field_tys = exprs.iter().map(|&e| self.infer_expr(e)).collect();
+                self.ty_ctx.intern_ty(Ty::Tuple(field_tys))
             }
             ExprKind::Infix(op, lhs, rhs) => self.infer_expr_infix(*op, *lhs, *rhs),
             ExprKind::Prefix(op, expr) => self.infer_expr_prefix(*op, *expr),
@@ -199,10 +199,6 @@ impl TypeChecker<'_, '_, '_> {
         }
 
         field_ty
-    }
-
-    fn infer_exprs(&mut self, exprs: &[ExprId]) -> Vec<TyId> {
-        exprs.iter().map(|&e| self.infer_expr(e)).collect()
     }
 
     fn infer_block_expr(&mut self, block: &BlockExpr) -> TyId {

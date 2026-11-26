@@ -19,7 +19,7 @@ use crate::{Id, IdData};
 /// which can later be used to access the value again.
 ///
 /// Does not perform any interning.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Arena<I: Id, V>(Vec<V>, PhantomData<I>);
 
 impl<I: Id, V> Arena<I, V> {
@@ -60,6 +60,11 @@ impl<I: Id, V> Arena<I, V> {
     /// The number of values stored.
     pub fn len(&self) -> usize {
         self.0.len()
+    }
+
+    /// Returns `true` if the arena contains no values.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 
     /// An iterator of all key-value pairs, in insertion order.
@@ -103,6 +108,12 @@ impl<I: Id, V: Debug> Debug for Arena<I, V> {
 impl<I: Id, V> Default for Arena<I, V> {
     fn default() -> Self {
         Self(Vec::new(), PhantomData)
+    }
+}
+
+impl<I: Id, V> FromIterator<V> for Arena<I, V> {
+    fn from_iter<T: IntoIterator<Item = V>>(iter: T) -> Self {
+        Self(iter.into_iter().collect(), PhantomData)
     }
 }
 

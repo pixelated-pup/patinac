@@ -111,17 +111,17 @@ fn lower_ctor(ty_ctx: &TyContext, ty: TyId) -> Func {
     let entry = func.add_block();
 
     let dst = func.ret_place();
-    for (idx, (ident, field_ty)) in fields.iter().enumerate() {
+    for (id, field) in fields {
         // Add the local corresponding to the parameter for this field.
         let local = func.add_local(Local {
-            ident: Some(*ident),
+            ident: Some(field.ident),
             mutable: false,
-            ty: *field_ty,
+            ty: field.ty,
         });
         // Construct the field place.
         let field = Place {
             base: dst,
-            accesses: vec![FieldAccess { idx, ty: *field_ty }],
+            accesses: vec![FieldAccess { id, ty: field.ty }],
         };
         // Assign the parameter to the field place.
         func.add_stmt(

@@ -6,12 +6,12 @@ impl<'ctx> CodegenState<'_, 'ctx> {
     pub(crate) fn malloc(&mut self) -> FunctionValue<'ctx> {
         let c_malloc = self.extern_func(
             "malloc",
-            self.ptr_ty().fn_type(&[self.ctx.i64_type().into()], false),
+            self.ptr_ty().fn_type(&[self.int_ty().into()], false),
         );
 
         self.func(
             &symbol("malloc"),
-            self.ptr_ty().fn_type(&[self.ctx.i64_type().into()], false),
+            self.ptr_ty().fn_type(&[self.int_ty().into()], false),
             |this, _, [size], [entry_block, panic_block, ret_block]| {
                 this.builder.position_at_end(entry_block);
                 let ptr = this

@@ -12,7 +12,7 @@ use irs::{
         Arg, BlockId, Callee, Expr, Func, InfixOp, LitValue, Place, PrefixOp, Stmt, Terminator,
         Value,
     },
-    ty::{DefId, Ty, TyId, layout::StorageClass},
+    ty::{DefId, Ty, TyId, layout::PassKind},
 };
 use slotmap::SecondaryMap;
 
@@ -88,10 +88,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
                 let scrutinee = self.emit_value(func, scrutinee).into_int_value();
                 let targets: Vec<_> = targets
                     .iter()
-                    .map(|(value, block)| {
-                        let value = self.ctx.i64_type().const_int(*value, false);
-                        (value, blocks[*block])
-                    })
+                    .map(|(value, block)| (self.const_uint(*value), blocks[*block]))
                     .collect();
                 self.builder
                     .build_switch(scrutinee, blocks[*otherwise], &targets)
@@ -99,11 +96,11 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
             }
             Terminator::Return => {
                 let ret_ty = self.ty_ctx.def(def).ret_ty;
-                match self.ty_ctx.storage_class(ret_ty) {
-                    StorageClass::Zst | StorageClass::Indirect => {
+                match self.ty_ctx.layout_of(ret_ty).pass_kind {
+                    PassKind::DontPass | PassKind::ByPointer => {
                         self.builder.build_return(None).unwrap();
                     }
-                    StorageClass::Scalar => {
+                    PassKind::Direct => {
                         let ret_place = Place::local(func.ret_place());
                         let value = self.emit_value(func, &Value::Read(ret_place));
                         self.builder.build_return(Some(&value)).unwrap();
@@ -201,7 +198,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
         let mut ty = func.local(place.base).ty;
 
         for access in &place.accesses {
-            base = self.build_field(ty, base, access.idx);
+            base = self.build_field(ty, base, access.id);
             ty = access.ty;
         }
 
@@ -394,14 +391,14 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
             .collect();
 
         match self.ty_ctx.storage_class(ret_ty) {
-            StorageClass::Zst => {
+            PassKind::DontPass => {
                 self.emit_call_inner(func, callee, args);
             }
-            StorageClass::Indirect => {
+            PassKind::ByPointer => {
                 args.insert(0, dst.into());
                 self.emit_call_inner(func, callee, args);
             }
-            StorageClass::Scalar => {
+            PassKind::Direct => {
                 let result = self.emit_call_inner(func, callee, args).unwrap();
                 self.build_store(ret_ty, dst, result);
             }
