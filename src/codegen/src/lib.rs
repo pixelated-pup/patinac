@@ -12,11 +12,13 @@ mod abi;
 mod attrs;
 mod config;
 mod exprs;
+mod func;
 mod funcs;
 
 use foldhash::{HashMap, HashMapExt as _};
 use inkwell::{
     AddressSpace, FloatPredicate, IntPredicate,
+    attributes::AttributeLoc,
     basic_block::BasicBlock,
     builder::Builder,
     context::Context,
@@ -44,7 +46,7 @@ use abi::FuncAbi;
 
 pub use config::*;
 
-use crate::abi::{ArgAttrs, ParamAbi, PassMode};
+use crate::abi::{ParamAbi, ParamAttrs, PassMode};
 
 /// # Panics
 /// Will panic if `target` is not a valid LLVM target triple.
@@ -70,36 +72,6 @@ struct CodegenState<'ext, 'ctx> {
     module: Module<'ctx>,
     target: TargetMachine,
     funcs: SideArena<DefId, FunctionValue<'ctx>>,
-}
-
-struct FunctionContext<'st, 'ext, 'ctx> {
-    state: &'st mut CodegenState<'ext, 'ctx>,
-    def: DefId,
-    mir_func: &'ext Func,
-    llvm_func: FunctionValue<'ctx>,
-    func_abi: FuncAbi,
-    locals: SideArena<LocalId, PointerValue<'ctx>>,
-}
-
-impl FunctionContext<'st, 'ext, 'ctx> {
-    pub fn new(state: &'st mut CodegenState<'ext, 'ctx>, def: DefId) -> Self {
-        let def_info = state.ty_ctx.def(def);
-
-        let name = mangle::func_symbol(state.pkg, state.ty_ctx, def);
-        let func_ty = state.func_ty(&def_info.params, def_info.ret_ty, false);
-
-        let llvm_func = self.add_func(&name, func_ty, false);
-        state.funcs.insert(def, func);
-
-        Self {
-            state,
-            def,
-            mir_func: state.mir.func(def),
-            llvm_func,
-            func_abi: todo!(),
-            locals: SideArena::new(),
-        }
-    }
 }
 
 impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
@@ -145,7 +117,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
             let name = mangle::func_symbol(self.pkg, self.ty_ctx, def);
             let func_ty = self.func_ty(&def_info.params, def_info.ret_ty, false);
 
-            let func = self.add_func(&name, func_ty, false);
+            let func = self.add_func(&name, func_ty, Linkage::Internal);
             self.funcs.insert(def, func);
         }
 
@@ -243,31 +215,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
     }
 
     #[expect(clippy::as_conversions, reason = "accessing enum discriminant")]
-    fn add_func(&self, name: &str, ty: FunctionType<'ctx>, external: bool) -> FunctionValue<'ctx> {
-        let (linkage, call_conv) = if external {
-            (Linkage::External, LLVMCallConv::LLVMCCallConv)
-        } else {
-            (Linkage::Private, LLVMCallConv::LLVMFastCallConv)
-        };
-        let func = self.module.add_function(name, ty, Some(linkage));
-        func.set_call_conventions(call_conv as u32);
-        func.as_global_value().set_unnamed_addr(true);
-        func
-    }
-
-    #[expect(clippy::as_conversions, reason = "accessing enum discriminant")]
     fn build_call(
-        &self,
-        func: FunctionValue<'ctx>,
-        args: &[BasicMetadataValueEnum<'ctx>],
-    ) -> Option<BasicValueEnum<'ctx>> {
-        let call = self.builder.build_call(func, args, "").unwrap();
-        call.set_call_convention(LLVMCallConv::LLVMFastCallConv as u32);
-        call.try_as_basic_value().basic()
-    }
-
-    #[expect(clippy::as_conversions, reason = "accessing enum discriminant")]
-    fn build_c_call(
         &self,
         func: FunctionValue<'ctx>,
         args: &[BasicMetadataValueEnum<'ctx>],
@@ -479,8 +427,17 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
         alloc
     }
 
+    fn build_gep(&self, base: PointerValue<'ctx>, offset: u32) -> PointerValue<'ctx> {
+        let offset = self.const_uint(offset.into());
+        unsafe {
+            self.builder
+                .build_in_bounds_gep(self.byte_ty(), base, &[offset], "")
+                .unwrap()
+        }
+    }
+
     fn build_field(
-        &mut self,
+        &self,
         ty: TyId,
         base: PointerValue<'ctx>,
         field: FieldId,
@@ -492,12 +449,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
             .as_ref()
             .expect("Attempted to access a field of a type without fields")
             .offsets[field];
-        let offset = self.const_uint(offset.into());
-        unsafe {
-            self.builder
-                .build_in_bounds_gep(self.byte_ty(), base, &[offset], "")
-                .unwrap()
-        }
+        self.build_gep(base, offset)
     }
 
     fn build_read(&mut self, ty: TyId, place: PointerValue<'ctx>) -> BasicValueEnum<'ctx> {

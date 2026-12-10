@@ -15,7 +15,7 @@ impl<'ctx> CodegenState<'_, 'ctx> {
             |this, _, [size], [entry_block, panic_block, ret_block]| {
                 this.builder.position_at_end(entry_block);
                 let ptr = this
-                    .build_c_call(c_malloc, &[size])
+                    .build_call(c_malloc, &[size])
                     .unwrap()
                     .into_pointer_value();
                 let is_null = this
@@ -62,8 +62,8 @@ impl<'ctx> CodegenState<'_, 'ctx> {
             self.ctx.void_type().fn_type(&[self.ptr_ty().into()], false),
             |this, _, [msg], [entry_block]| {
                 this.builder.position_at_end(entry_block);
-                this.build_c_call(this.printf(), &[msg]);
-                this.build_c_call(exit, &[this.ctx.i32_type().const_int(1, false).into()]);
+                this.build_call(this.printf(), &[msg]);
+                this.build_call(exit, &[this.ctx.i32_type().const_int(1, false).into()]);
                 this.builder.build_unreachable().unwrap();
             },
         )

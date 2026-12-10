@@ -128,7 +128,7 @@ impl<'ctx> CodegenState<'_, 'ctx> {
                     this.build_drop(env_ty, env.into_pointer_value());
 
                     // Free the environment's memory.
-                    this.build_c_call(this.free(), &[env.into()]);
+                    this.build_call(this.free(), &[env.into()]);
                 }
 
                 this.builder.build_return(None).unwrap();

@@ -185,7 +185,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
             .as_pointer_value();
 
         let value = self.emit_value(func, value);
-        self.build_c_call(self.printf(), &[format.into(), value.into()]);
+        self.build_call(self.printf(), &[format.into(), value.into()]);
     }
 
     fn emit_place(&mut self, func: &'ext Func, place: &Place) -> PointerValue<'ctx> {
@@ -194,7 +194,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
             return self.dangling(ty);
         }
 
-        let mut base = self.vars[place.base];
+        let mut base = self.locals[place.base];
         let mut ty = func.local(place.base).ty;
 
         for access in &place.accesses {
@@ -414,7 +414,6 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
         match callee {
             Callee::Direct(def) => self.build_call(self.funcs[*def], &args),
             Callee::Closure(closure) => {
-                let ty = self.closure_ty();
                 let Ty::Func(params, ret_ty) = self.ty_ctx.get_ty(self.value_ty(func, closure))
                 else {
                     unreachable!("ICE: Incorrect type for function callee");
@@ -422,13 +421,12 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
                 let closure = self.emit_value(func, closure).into_pointer_value();
 
                 // Extract environment from closure and add it to arguments.
-                let env = self.builder.build_struct_gep(ty, closure, 1, "").unwrap();
+                let env = self.build_gep(closure, 8);
                 let env = self.builder.build_load(self.ptr_ty(), env, "").unwrap();
                 args.push(env.as_basic_value_enum().into());
 
                 // Extract function pointer from closure and call it.
-                let func = self.builder.build_struct_gep(ty, closure, 0, "").unwrap();
-                let func = self.builder.build_load(self.ptr_ty(), func, "").unwrap();
+                let func = self.builder.build_load(self.ptr_ty(), closure, "").unwrap();
                 let func_ty = self.func_ty(params, *ret_ty, true);
                 self.build_indirect_call(func_ty, func.into_pointer_value(), &args)
             }
@@ -461,9 +459,8 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
             .as_pointer_value();
 
         // Build the closure in the destination
-        let ty = self.closure_ty();
-        let store = |idx, val| {
-            let ptr = self.builder.build_struct_gep(ty, dst, idx, "").unwrap();
+        let store = |idx: u32, val| {
+            let ptr = self.build_gep(dst, idx * 8);
             self.builder.build_store(ptr, val).unwrap();
         };
         store(0, self.funcs[body].as_global_value().as_pointer_value());
