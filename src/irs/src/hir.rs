@@ -2,7 +2,10 @@
 
 use std::range::Range;
 
-use slotmap::{SecondaryMap, SlotMap, new_key_type};
+use ds::{
+    arena::{Arena, SideArena},
+    new_id_type,
+};
 
 use ident::SpanIdent;
 
@@ -14,9 +17,9 @@ use crate::{
 /// An AST-like structure, with additional metadata in the form of type information and resolved variable identifiers.
 #[derive(Debug, Default)]
 pub struct Hir {
-    defs: SecondaryMap<DefId, DefItem>,
-    exprs: SlotMap<ExprId, Expr>,
-    vars: SlotMap<VarId, Var>,
+    defs: SideArena<DefId, DefItem>,
+    exprs: Arena<ExprId, Expr>,
+    vars: Arena<VarId, Var>,
 }
 
 impl Hir {
@@ -106,10 +109,11 @@ pub enum DefKind {
     },
 }
 
-new_key_type! {
+new_id_type! {
     /// An ID representing a variable. Information about the variable can be acquired through [`Hir::var_info`].
     pub struct VarId;
 }
+
 /// Information for a variable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Var {
@@ -125,7 +129,7 @@ pub struct Var {
     pub module: ModuleId,
 }
 
-new_key_type! {
+new_id_type! {
     /// An ID corresponding to an [`Expr`].
     pub struct ExprId;
 }

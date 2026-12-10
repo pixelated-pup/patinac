@@ -36,18 +36,10 @@ pub fn type_hir(hir: &Hir, ty_ctx: &mut TyContext, handler: ErrorHandler<'_>) ->
 impl TypeChecker<'_, '_, '_> {
     fn type_hir(&mut self) -> Result<()> {
         for def in self.hir.defs() {
-            let def = self.hir.def(def);
-            match &def.kind {
-                DefKind::Const(val) => {
-                    let binding_ty = self.hir.var(def.var).ty;
-                    self.unify_expr_ty(*val, binding_ty);
-                }
-                DefKind::Func { body, .. } => {
-                    let Ty::Func(_, ret_ty) = self.ty_ctx.get_ty(self.hir.var(def.var).ty) else {
-                        unreachable!("function was given non-function type during nameres")
-                    };
-                    self.unify_expr_ty(*body, *ret_ty);
-                }
+            let ty = self.ty_ctx.def(def).ret_ty;
+            match &self.hir.def(def).kind {
+                DefKind::Const(val) => self.unify_expr_ty(*val, ty),
+                DefKind::Func { body, .. } => self.unify_expr_ty(*body, ty),
             }
         }
         if let Some(main) = self.ty_ctx.main() {

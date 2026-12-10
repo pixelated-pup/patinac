@@ -31,8 +31,8 @@ use inkwell::{
         PointerValue,
     },
 };
-use slotmap::SecondaryMap;
 
+use ds::arena::SideArena;
 use irs::{
     Package,
     mir::{Func, LocalId, Mir},
@@ -64,8 +64,8 @@ struct CodegenState<'ext, 'ctx> {
     builder: Builder<'ctx>,
     module: Module<'ctx>,
     target: TargetMachine,
-    funcs: SecondaryMap<DefId, FunctionValue<'ctx>>,
-    vars: SecondaryMap<LocalId, PointerValue<'ctx>>,
+    funcs: SideArena<DefId, FunctionValue<'ctx>>,
+    vars: SideArena<LocalId, PointerValue<'ctx>>,
 }
 
 impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
@@ -98,8 +98,8 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
             builder: ctx.create_builder(),
             module,
             target: target_machine,
-            funcs: SecondaryMap::new(),
-            vars: SecondaryMap::new(),
+            funcs: SideArena::new(),
+            vars: SideArena::new(),
         }
     }
 
@@ -284,12 +284,12 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
 
         assert_eq!(
             self.target.get_target_data().get_store_size(&lowered_ty),
-            self.ty_ctx.size_of(ty).into(),
+            self.ty_ctx.layout_of(ty).size.into(),
             "ty: {ty:?}"
         );
         assert_eq!(
             self.target.get_target_data().get_abi_alignment(&lowered_ty),
-            self.ty_ctx.align_of(ty),
+            self.ty_ctx.layout_of(ty).align,
             "ty: {ty:?}"
         );
 
@@ -394,11 +394,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
     fn dangling(&self, ty: TyId) -> PointerValue<'ctx> {
         let align = self.ty_ctx.layout_of(ty).align;
         self.builder
-            .build_int_to_ptr(
-                self.const_uint(align.into()),
-                self.ptr_ty().into_pointer_type(),
-                "",
-            )
+            .build_int_to_ptr(self.const_uint(align.into()), self.ptr_ty(), "")
             .unwrap()
     }
 
@@ -509,7 +505,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
                     .unwrap();
             }
             Ty::Named { fields, .. } => {
-                let func = self.fields_copy(ty, fields.values());
+                let func = self.fields_copy(ty, fields.iter());
                 self.build_call(func, &[dst.into(), src.into()]);
             }
             Ty::Var(_) | Ty::IntVar(_) => panic!("ICE: Type variable in codegen"),

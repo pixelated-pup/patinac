@@ -8,9 +8,9 @@ use std::{
 };
 
 use derive_more::Display;
-use ident::Ident;
-use slotmap::SecondaryMap;
 
+use ds::arena::SideArena;
+use ident::Ident;
 use irs::{Module, ModuleId, Package};
 
 /// Errors that can arise from [`gather_modules()`].
@@ -61,7 +61,7 @@ impl From<io::Error> for GatherError {
 /// - An [`io::Error`] occured while traversing the filesystem
 pub fn gather_modules(
     root_path: &Path,
-) -> Result<(Package, SecondaryMap<ModuleId, PathBuf>), GatherError> {
+) -> Result<(Package, SideArena<ModuleId, PathBuf>), GatherError> {
     let is_dir = match fs::metadata(root_path) {
         Ok(md) => md.is_dir(),
         Err(err) => {
@@ -73,7 +73,7 @@ pub fn gather_modules(
         }
     };
 
-    let mut paths = SecondaryMap::new();
+    let mut paths = SideArena::new();
 
     let package = if is_dir {
         let main_path = root_path.join("main.ptn");
@@ -126,7 +126,7 @@ pub fn gather_modules(
 fn gather_module(
     path: PathBuf,
     package: &mut Package,
-    paths: &mut SecondaryMap<ModuleId, PathBuf>,
+    paths: &mut SideArena<ModuleId, PathBuf>,
     parent: Option<ModuleId>,
 ) -> Result<ModuleId, GatherError> {
     let Some(name) = path

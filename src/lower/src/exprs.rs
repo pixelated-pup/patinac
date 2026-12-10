@@ -148,16 +148,14 @@ impl LowerInfo<'_, '_, '_> {
                 let Ty::Named { fields, .. } = self.ty_ctx.get_ty(self.hir.expr(*base).ty) else {
                     unreachable!("field access of non-record type")
                 };
-                let index = fields
-                    .get_index_of(&field.ident)
+                let id = fields
+                    .iter()
+                    .find_map(|(id, f)| (f.ident == field.ident).then_some(id))
                     .expect("ICE: Missing Field")
                     .try_into()
                     .expect("ICE: Too Many Fields");
                 let mut place = self.lower_as_place(*base);
-                place.accesses.push(FieldAccess {
-                    id: index,
-                    ty: expr.ty,
-                });
+                place.accesses.push(FieldAccess { id, ty: expr.ty });
                 place
             }
             ExprKind::Var(_)

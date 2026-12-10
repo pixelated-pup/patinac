@@ -180,8 +180,11 @@ impl TypeChecker<'_, '_, '_> {
             Ty::Named { opaque, module, .. } if *opaque && *module != base.module => {
                 self.report(ErrorKind::OpaqueType(base_ty), base.span, base.module);
             }
-            Ty::Named { fields, .. } if let Some(field) = fields.get(&field_name.ident) => {
-                self.unify_ty_ty(field_ty, *field, span, base.module);
+            Ty::Named { fields, .. }
+                if let Some((id, field)) =
+                    fields.iter().find(|(_, f)| f.ident == field_name.ident) =>
+            {
+                self.unify_ty_ty(field_ty, field.ty, span, base.module);
             }
             Ty::Named { .. } => {
                 self.report(

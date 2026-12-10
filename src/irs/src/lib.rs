@@ -7,21 +7,21 @@ pub mod ty;
 
 use std::fmt::Write as _;
 
-use slotmap::{SlotMap, new_key_type};
+use ds::{arena::Arena, new_id_type};
 
 use ident::Ident;
 
 /// A whole package, comprised of one or more modules. Generic over the contents of each module.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Package {
-    modules: SlotMap<ModuleId, Module>,
+    modules: Arena<ModuleId, Module>,
     root_id: ModuleId,
 }
 
 impl Package {
     /// Creates a new package with the given root module.
     pub fn new(root: Module) -> Self {
-        let mut modules = SlotMap::default();
+        let mut modules = Arena::new();
         let root_id = modules.insert(root);
         Self { modules, root_id }
     }
@@ -68,7 +68,7 @@ impl Package {
     }
 }
 
-new_key_type! {
+new_id_type! {
     /// An ID for a module.
     pub struct ModuleId;
 }

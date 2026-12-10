@@ -4,13 +4,13 @@ mod exprs;
 
 use std::mem;
 
-use slotmap::SecondaryMap;
+use ds::arena::SideArena;
 
 use errors::ErrorHandler;
 use irs::{
     hir::{DefKind, ExprId, Hir, VarId},
     mir::{self, Block, BlockId, FieldAccess, Func, Local, LocalId, Mir, Place, Terminator, Value},
-    ty::{DefId, DefInfo, Ty, TyContext, TyId},
+    ty::{DefId, DefInfo, FieldId, Ty, TyContext, TyId},
 };
 
 struct LowerInfo<'ext, 'mir, 'func> {
@@ -18,7 +18,7 @@ struct LowerInfo<'ext, 'mir, 'func> {
     ty_ctx: &'ext mut TyContext,
     handler: &'ext ErrorHandler<'ext>,
     mir: &'mir mut Mir,
-    var_map: SecondaryMap<VarId, LocalId>,
+    var_map: SideArena<VarId, LocalId>,
     drop_stack: Vec<LocalId>,
     lambda_counter: u32,
     def: DefId,
@@ -27,7 +27,12 @@ struct LowerInfo<'ext, 'mir, 'func> {
 }
 
 /// Lowers the provided [`Hir`] into a [`Mir`].
-pub fn lower(hir: &Hir, ty_ctx: &mut TyContext, handler: ErrorHandler<'_>) -> Mir {
+pub fn lower(
+    hir: &Hir,
+    ty_ctx: &mut TyContext,
+    handler: ErrorHandler<'_>,
+    field_ids: &SideArena<ExprId, FieldId>,
+) -> Mir {
     let mut mir = Mir::default();
 
     todo!("Lower ctors");
@@ -153,7 +158,7 @@ impl<'ext, 'mir, 'func> LowerInfo<'ext, 'mir, 'func> {
             ty_ctx,
             handler,
             mir,
-            var_map: SecondaryMap::new(),
+            var_map: SideArena::new(),
             drop_stack: Vec::new(),
             lambda_counter: 0,
             def,

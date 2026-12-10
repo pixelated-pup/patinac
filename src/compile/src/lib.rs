@@ -12,10 +12,10 @@ use std::{
 };
 
 use argh::FromArgs;
-use slotmap::SecondaryMap;
 use yansi::Paint as _;
 
 use codegen::{CodegenMode, OptLevel, Target};
+use ds::arena::SideArena;
 use errors::{ErrorHandler, HandlerCallback, Report, ReportKind};
 use irs::ModuleId;
 use parse::Parser;
@@ -72,7 +72,7 @@ pub fn compile(args: Args) -> ExitCode {
         }
     };
 
-    let sources: SecondaryMap<ModuleId, String> = match module_paths
+    let sources: SideArena<ModuleId, String> = match module_paths
         .iter()
         .map(|(id, path)| {
             let src = fs::read_to_string(path).map_err(|error| (error, &modules.get(id).name))?;

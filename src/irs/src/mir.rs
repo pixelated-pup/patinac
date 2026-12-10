@@ -1,7 +1,10 @@
 //! The mid-level intermediate representation of Patina. Lowered from the HIR, and used for code generation.
 
-use ds::IdData;
-use slotmap::{SecondaryMap, SlotMap, new_key_type};
+use ds::{
+    IdData,
+    arena::{Arena, SideArena},
+    new_id_type,
+};
 
 use ident::Ident;
 
@@ -19,7 +22,7 @@ use crate::ty::{DefId, FieldId, TyId};
 /// - Pattern matching will have been lowered to switching on integers
 #[derive(Debug, Default)]
 pub struct Mir {
-    funcs: SecondaryMap<DefId, Func>,
+    funcs: SideArena<DefId, Func>,
 }
 
 impl Mir {
@@ -46,16 +49,16 @@ pub struct Func {
     /// The first local is the return place,
     /// the next `param_count` are the function's arguments,
     /// and the remainder are user-defined variables and temporaries
-    pub locals: SlotMap<LocalId, Local>,
+    pub locals: Arena<LocalId, Local>,
     /// The basic blocks comprising the function's body.
-    pub blocks: SlotMap<BlockId, Block>,
+    pub blocks: Arena<BlockId, Block>,
 }
 
 impl Func {
     /// Creates a new empty function with the given parameter count.
     /// The locals representing the parameters must still be set up.
     pub fn new(param_count: usize, ret_ty: TyId) -> Self {
-        let mut locals = SlotMap::default();
+        let mut locals = Arena::new();
         locals.insert(Local {
             ident: None,
             mutable: false,
@@ -64,7 +67,7 @@ impl Func {
         Self {
             param_count,
             locals,
-            blocks: SlotMap::default(),
+            blocks: Arena::new(),
         }
     }
 
@@ -116,10 +119,11 @@ impl Func {
     }
 }
 
-new_key_type! {
+new_id_type! {
     /// An ID representing a local variable. Not a global ID, but rather per-function.
     pub struct LocalId;
 }
+
 /// Information for a local variable.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Local {
@@ -131,7 +135,7 @@ pub struct Local {
     pub ty: TyId,
 }
 
-new_key_type! {
+new_id_type! {
     /// An ID representing a basic block. Not a global ID, but rather per-function.
     pub struct BlockId;
 }

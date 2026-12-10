@@ -7,6 +7,7 @@ use inkwell::{
     },
 };
 
+use ds::arena::SideArena;
 use irs::{
     mir::{
         Arg, BlockId, Callee, Expr, Func, InfixOp, LitValue, Place, PrefixOp, Stmt, Terminator,
@@ -14,7 +15,6 @@ use irs::{
     },
     ty::{DefId, Ty, TyId, layout::PassKind},
 };
-use slotmap::SecondaryMap;
 
 use crate::CodegenState;
 
@@ -43,7 +43,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
     pub(crate) fn emit_blocks(&mut self, def: DefId) {
         let func = self.mir.func(def);
 
-        let mut blocks = SecondaryMap::new();
+        let mut blocks = SideArena::new();
 
         for block in func.blocks.keys() {
             let llvm_block = self.emit_block_stmts(func, block);
@@ -67,7 +67,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
 
     pub fn emit_block_term(
         &mut self,
-        blocks: &SecondaryMap<BlockId, BasicBlock<'ctx>>,
+        blocks: &SideArena<BlockId, BasicBlock<'ctx>>,
         def: DefId,
         func: &'ext Func,
         block: BlockId,
@@ -390,7 +390,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
             })
             .collect();
 
-        match self.ty_ctx.storage_class(ret_ty) {
+        match self.ty_ctx.layout_of(ret_ty).pass_kind {
             PassKind::DontPass => {
                 self.emit_call_inner(func, callee, args);
             }

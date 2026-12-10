@@ -14,7 +14,6 @@ use std::{
 use foldhash::fast::RandomState as FoldRandomState;
 use itertools::Itertools as _;
 use ordermap::OrderMap;
-use slotmap::{SlotMap, new_key_type};
 
 use ds::{
     arena::{Arena, SideArena},
@@ -30,7 +29,7 @@ pub struct TyContext {
     store: OrderMap<Ty, TyId, FoldRandomState>,
     unif_table: RefCell<UnifTable<TyId>>,
     layouts: SideArena<TyId, Layout>,
-    defs: SlotMap<DefId, DefInfo>,
+    defs: Arena<DefId, DefInfo>,
     main: Option<DefId>,
     int: TyId,
     uint: TyId,
@@ -67,7 +66,7 @@ impl TyContext {
             store,
             unif_table: RefCell::new(unif_table),
             layouts: SideArena::new(),
-            defs: SlotMap::default(),
+            defs: Arena::new(),
             main: None,
             int,
             uint,
@@ -183,7 +182,7 @@ impl Default for TyContext {
     }
 }
 
-new_key_type! {
+new_id_type! {
     pub struct DefId;
 }
 
