@@ -8,6 +8,7 @@
     reason = "A large number of Inkwell functions return Results for error conditions we don't want to recover from"
 )]
 
+mod abi;
 mod attrs;
 mod config;
 mod exprs;
@@ -25,7 +26,7 @@ use inkwell::{
     targets::{
         FileType, InitializationConfig, Target as LLVMTarget, TargetMachine, TargetMachineOptions,
     },
-    types::{BasicType, BasicTypeEnum, FloatType, FunctionType, IntType, PointerType},
+    types::{BasicType, BasicTypeEnum, FloatType, FunctionType, IntType, PointerType, VoidType},
     values::{
         BasicMetadataValueEnum, BasicValue, BasicValueEnum, FloatValue, FunctionValue, IntValue,
         PointerValue,
@@ -36,10 +37,14 @@ use ds::arena::SideArena;
 use irs::{
     Package,
     mir::{Func, LocalId, Mir},
-    ty::{DefId, FieldId, Param, Ty, TyContext, TyId, layout::PassKind},
+    ty::{DefId, FieldId, Param, Ty, TyContext, TyId},
 };
 
+use abi::FuncAbi;
+
 pub use config::*;
+
+use crate::abi::{ArgAttrs, ParamAbi, PassMode};
 
 /// # Panics
 /// Will panic if `target` is not a valid LLVM target triple.
@@ -65,7 +70,36 @@ struct CodegenState<'ext, 'ctx> {
     module: Module<'ctx>,
     target: TargetMachine,
     funcs: SideArena<DefId, FunctionValue<'ctx>>,
-    vars: SideArena<LocalId, PointerValue<'ctx>>,
+}
+
+struct FunctionContext<'st, 'ext, 'ctx> {
+    state: &'st mut CodegenState<'ext, 'ctx>,
+    def: DefId,
+    mir_func: &'ext Func,
+    llvm_func: FunctionValue<'ctx>,
+    func_abi: FuncAbi,
+    locals: SideArena<LocalId, PointerValue<'ctx>>,
+}
+
+impl FunctionContext<'st, 'ext, 'ctx> {
+    pub fn new(state: &'st mut CodegenState<'ext, 'ctx>, def: DefId) -> Self {
+        let def_info = state.ty_ctx.def(def);
+
+        let name = mangle::func_symbol(state.pkg, state.ty_ctx, def);
+        let func_ty = state.func_ty(&def_info.params, def_info.ret_ty, false);
+
+        let llvm_func = self.add_func(&name, func_ty, false);
+        state.funcs.insert(def, func);
+
+        Self {
+            state,
+            def,
+            mir_func: state.mir.func(def),
+            llvm_func,
+            func_abi: todo!(),
+            locals: SideArena::new(),
+        }
+    }
 }
 
 impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
@@ -99,7 +133,6 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
             module,
             target: target_machine,
             funcs: SideArena::new(),
-            vars: SideArena::new(),
         }
     }
 
@@ -260,36 +293,47 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
     }
 
     fn lower_ty(&self, ty: TyId) -> BasicTypeEnum<'ctx> {
+        let layout = self.ty_ctx.layout_of(ty);
+
         let lowered_ty = match self.ty_ctx.get_ty(ty) {
             Ty::Int | Ty::UInt => self.int_ty().as_basic_type_enum(),
             Ty::Byte => self.byte_ty().as_basic_type_enum(),
             Ty::Float => self.float_ty().as_basic_type_enum(),
             Ty::Bool => self.bool_ty().as_basic_type_enum(),
             Ty::Tuple(elem_tys) => {
-                let field_order = self.get_field_order(ty);
-                self.ctx
-                    .struct_type(field_types, false)
-                    .as_basic_type_enum()
+                let field_tys: Vec<_> = layout
+                    .field_layout
+                    .as_ref()
+                    .expect("ICE: Tuple type with no field layout")
+                    .order
+                    .iter()
+                    .map(|f| self.lower_ty(elem_tys[*f]))
+                    .collect();
+                self.ctx.struct_type(&field_tys, false).as_basic_type_enum()
             }
             Ty::Func(..) => self.closure_ty(),
-            Ty::Named {
-                ident,
-                opaque,
-                fields,
-                ctor,
-                module,
-            } => todo!(),
+            Ty::Named { fields, .. } => {
+                let field_tys: Vec<_> = layout
+                    .field_layout
+                    .as_ref()
+                    .expect("ICE: Tuple type with no field layout")
+                    .order
+                    .iter()
+                    .map(|f| self.lower_ty(fields[*f].ty))
+                    .collect();
+                self.ctx.struct_type(&field_tys, false).as_basic_type_enum()
+            }
             Ty::Var(_) | Ty::IntVar(_) => panic!("ICE: Type variables in codegen"),
         };
 
         assert_eq!(
             self.target.get_target_data().get_store_size(&lowered_ty),
-            self.ty_ctx.layout_of(ty).size.into(),
+            layout.size.into(),
             "ty: {ty:?}"
         );
         assert_eq!(
             self.target.get_target_data().get_abi_alignment(&lowered_ty),
-            self.ty_ctx.layout_of(ty).align,
+            layout.align,
             "ty: {ty:?}"
         );
 
@@ -312,18 +356,22 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
         self.ctx.bool_type()
     }
 
+    fn void_ty(&self) -> VoidType<'ctx> {
+        self.ctx.void_type()
+    }
+
     fn closure_ty(&self) -> BasicTypeEnum<'ctx> {
         self.ctx
             .struct_type(
                 &[
                     // Function
-                    self.ptr_ty(),
+                    self.ptr_ty().into(),
                     // Environment
-                    self.ptr_ty(),
+                    self.ptr_ty().into(),
                     // Drop
-                    self.ptr_ty(),
+                    self.ptr_ty().into(),
                     // Copy
-                    self.ptr_ty(),
+                    self.ptr_ty().into(),
                 ],
                 false,
             )
@@ -437,13 +485,14 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
         base: PointerValue<'ctx>,
         field: FieldId,
     ) -> PointerValue<'ctx> {
-        let offsets = self
+        let offset = self
             .ty_ctx
             .layout_of(ty)
-            .field_offsets
+            .field_layout
             .as_ref()
-            .expect("Attempted to access a field of a type without fields");
-        let offset = self.const_uint(offsets[field].into());
+            .expect("Attempted to access a field of a type without fields")
+            .offsets[field];
+        let offset = self.const_uint(offset.into());
         unsafe {
             self.builder
                 .build_in_bounds_gep(self.byte_ty(), base, &[offset], "")

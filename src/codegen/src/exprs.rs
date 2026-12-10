@@ -13,10 +13,10 @@ use irs::{
         Arg, BlockId, Callee, Expr, Func, InfixOp, LitValue, Place, PrefixOp, Stmt, Terminator,
         Value,
     },
-    ty::{DefId, Ty, TyId, layout::PassKind},
+    ty::{DefId, Ty, TyId},
 };
 
-use crate::CodegenState;
+use crate::{CodegenState, abi::PassMode};
 
 impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
     fn place_ty(&self, func: &'ext Func, place: &Place) -> TyId {

@@ -12,8 +12,8 @@ pub struct Layout {
     /// Alignment, in bytes.
     pub align: u32,
     pub uninhabited: bool,
-    pub pass_kind: PassKind,
-    pub field_offsets: Option<SideArena<FieldId, u32>>,
+    /// Field layout, if this is a record or tuple.
+    pub field_layout: Option<FieldLayout>,
 }
 
 impl Layout {
@@ -22,11 +22,13 @@ impl Layout {
     }
 }
 
-#[derive(PartialEq, Eq, Debug, Clone, Copy)]
-pub enum PassKind {
-    DontPass,
-    ByPointer,
-    Direct,
+/// The layout of the fields in a product type.
+#[derive(Debug, Default)]
+pub struct FieldLayout {
+    /// Offsets for the first byte of each field.
+    pub offsets: SideArena<FieldId, u32>,
+    /// The in-memory order of the fields.
+    pub order: Vec<FieldId>,
 }
 
 impl TyContext {
@@ -38,15 +40,13 @@ impl TyContext {
                 size: 8,
                 align: 8,
                 uninhabited: false,
-                pass_kind: PassKind::Direct,
-                field_offsets: None,
+                field_layout: None,
             },
             Ty::Byte | Ty::Bool => Layout {
                 size: 1,
                 align: 1,
                 uninhabited: false,
-                pass_kind: PassKind::Direct,
-                field_offsets: None,
+                field_layout: None,
             },
             Ty::Tuple(field_tys) => {
                 let align = field_tys
@@ -60,7 +60,7 @@ impl TyContext {
 
                 let mut size = 0;
                 let mut uninhabited = false;
-                let mut offsets = SideArena::new();
+                let mut field_layout = FieldLayout::default();
 
                 for (id, ty) in sorted_field_tys {
                     let layout = self.layout_of(*ty);
@@ -68,34 +68,32 @@ impl TyContext {
                     let align = layout.align;
                     // Add padding after the previous field.
                     let padding = (align - (size % align)) % align;
-                    offsets.insert(id, size + padding);
+                    field_layout.offsets.insert(id, size + padding);
                     size += padding + layout.size
                 }
 
                 size += (align - (size % align)) % align;
 
-                let pass_kind = if size == 0 {
-                    PassKind::DontPass
-                } else if size <= 8 {
-                    PassKind::Direct
-                } else {
-                    PassKind::ByPointer
-                };
+                // let pass_kind = if size == 0 {
+                //     PassKind::DontPass
+                // } else if size <= 8 {
+                //     PassKind::Direct
+                // } else {
+                //     PassKind::ByPointer
+                // };
 
                 Layout {
                     size,
                     align,
                     uninhabited,
-                    pass_kind,
-                    field_offsets: Some(offsets),
+                    field_layout: Some(field_layout),
                 }
             }
             Ty::Func(_, _) => Layout {
                 size: PTR_SIZE * 4,
                 align: PTR_SIZE,
                 uninhabited: false,
-                pass_kind: PassKind::ByPointer,
-                field_offsets: None,
+                field_layout: None,
             },
             Ty::Named {
                 ident,
@@ -110,13 +108,13 @@ impl TyContext {
         todo!()
     }
 
-    pub fn is_indirect(&self, ty: TyId) -> bool {
-        self.layout_of(ty).pass_kind == PassKind::ByPointer
-    }
+    // pub fn is_indirect(&self, ty: TyId) -> bool {
+    //     self.layout_of(ty).pass_kind == PassKind::ByPointer
+    // }
 
-    pub fn should_pass(&self, ty: TyId) -> bool {
-        self.layout_of(ty).pass_kind != PassKind::DontPass
-    }
+    // pub fn should_pass(&self, ty: TyId) -> bool {
+    //     self.layout_of(ty).pass_kind != PassKind::DontPass
+    // }
 
     pub fn is_zst(&self, ty: TyId) -> bool {
         self.layout_of(ty).size == 0

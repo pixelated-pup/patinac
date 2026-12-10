@@ -27,12 +27,7 @@ struct LowerInfo<'ext, 'mir, 'func> {
 }
 
 /// Lowers the provided [`Hir`] into a [`Mir`].
-pub fn lower(
-    hir: &Hir,
-    ty_ctx: &mut TyContext,
-    handler: ErrorHandler<'_>,
-    field_ids: &SideArena<ExprId, FieldId>,
-) -> Mir {
+pub fn lower(hir: &Hir, ty_ctx: &mut TyContext, handler: ErrorHandler<'_>) -> Mir {
     let mut mir = Mir::default();
 
     todo!("Lower ctors");

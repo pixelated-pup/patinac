@@ -17,7 +17,7 @@ use yansi::Paint as _;
 use codegen::{CodegenMode, OptLevel, Target};
 use ds::arena::SideArena;
 use errors::{ErrorHandler, HandlerCallback, Report, ReportKind};
-use irs::ModuleId;
+use irs::{ModuleId, ty::TyContext};
 use parse::Parser;
 
 #[derive(FromArgs)]
@@ -59,8 +59,8 @@ pub fn compile(args: Args) -> ExitCode {
     let start = Instant::now();
 
     eprintln!("Reading Files...");
-    let (modules, module_paths) = match gather::gather_modules(&args.src_path) {
-        Ok(modules) => modules,
+    let (pkg, module_paths) = match gather::gather_modules(&args.src_path) {
+        Ok(res) => res,
         Err(err) => {
             eprintln!(
                 "{} {} {}",
@@ -75,7 +75,7 @@ pub fn compile(args: Args) -> ExitCode {
     let sources: SideArena<ModuleId, String> = match module_paths
         .iter()
         .map(|(id, path)| {
-            let src = fs::read_to_string(path).map_err(|error| (error, &modules.get(id).name))?;
+            let src = fs::read_to_string(path).map_err(|error| (error, &pkg.get(id).name))?;
             Ok((id, src))
         })
         .collect()
@@ -111,17 +111,19 @@ pub fn compile(args: Args) -> ExitCode {
     };
 
     eprintln!("Resolving...");
-    let Ok(mut hir) = nameres::resolve(&modules, &asts, handler.clone()) else {
+    let Ok(mut hir) = nameres::resolve(&pkg, &asts, handler.clone()) else {
         return ExitCode::FAILURE;
     };
 
+    let mut ty_ctx = TyContext::new();
+
     eprintln!("Typechecking...");
-    let Ok(expr_tys) = typecheck::type_hir(&mut hir, handler.clone()) else {
+    let Ok(()) = typecheck::type_hir(&mut hir, &mut ty_ctx, handler.clone()) else {
         return ExitCode::FAILURE;
     };
 
     eprintln!("Lowering...");
-    let mir = lower::lower(handler.clone(), &hir, &expr_tys);
+    let mir = lower::lower(&hir, &mut ty_ctx, handler.clone());
 
     eprintln!("Emitting...");
     let mode = if args.check {
@@ -133,7 +135,9 @@ pub fn compile(args: Args) -> ExitCode {
     };
 
     codegen::emit(
+        &pkg,
         &mir,
+        &ty_ctx,
         args.opt_level,
         mode,
         target,
