@@ -68,15 +68,17 @@ pub enum Target {
     ///
     /// Uses the `x64` calling convention for C functions. Produces PE binaries.
     X86_64WindowsGNU,
-    /// Windows on ARM64/aarch64 using the MSVC toolchain (`aarch64-pc-windows-msvc`).
+    /// Windows on AArch64 using the MSVC toolchain (`aarch64-pc-windows-msvc`).
     ///
     /// Requires VS2022+. Uses the `ARM64` calling convention for C functions. Produces PE binaries.
     Arm64WindowsMSVC,
     /// Linux on x86_64 using the GNU toolchain (`x86_64-unknown-linux-gnu`).
+    ///
+    /// Uses the `sysv`
     X86_64LinuxGNU,
-    /// Linux on ARM64/aarch64 using the GNU toolchain (`aarch64-unknown-linux-gnu`).
+    /// Linux on AArch64 using the GNU toolchain (`aarch64-unknown-linux-gnu`).
     Arm64Linux,
-    /// MacOS on ARM64/aarch64 (`aarch64-apple-darwin`).
+    /// MacOS on AArch64 (`aarch64-apple-darwin`).
     ///
     /// Requires Xcode??. Produces Mach-O binaries.
     Arm64Mac,

@@ -10,12 +10,12 @@ use irs::{
     ty::DefId,
 };
 
-use crate::{CodegenState, abi::FuncAbi};
+use crate::{CodegenState, abi::FuncSig};
 
 pub struct FunctionContext<'st, 'ext, 'ctx> {
     state: &'st mut CodegenState<'ext, 'ctx>,
     def: DefId,
-    func_abi: FuncAbi,
+    func_abi: FuncSig,
     mir_func: &'ext Func,
     llvm_func: FunctionValue<'ctx>,
     locals: SideArena<LocalId, PointerValue<'ctx>>,
@@ -26,18 +26,18 @@ impl<'st, 'ext, 'ctx> FunctionContext<'st, 'ext, 'ctx> {
         let name = mangle::func_symbol(state.pkg, state.ty_ctx, def);
 
         let def_info = state.ty_ctx.def(def);
-        let func_abi = state.get_func_abi(&def_info.params, def_info.ret_ty, false);
+        let func_sig = state.func_sig(&def_info.params, def_info.ret_ty);
 
         let mir_func = state.mir.func(def);
 
         //let func_ty = func_abi.llvm_ty(state);
-        let llvm_func = state.add_func(&name, &func_abi, Linkage::Internal);
+        let llvm_func = state.add_func(&name, &func_sig, Linkage::Internal);
         state.funcs.insert(def, llvm_func);
 
         Self {
             state,
             def,
-            func_abi,
+            func_abi: func_sig,
             mir_func,
             llvm_func,
             locals: SideArena::new(),
@@ -47,7 +47,7 @@ impl<'st, 'ext, 'ctx> FunctionContext<'st, 'ext, 'ctx> {
 
 impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
     #[expect(clippy::as_conversions, reason = "accessing enum discriminant")]
-    fn add_func(&self, name: &str, abi: &FuncAbi, linkage: Linkage) -> FunctionValue<'ctx> {
+    pub fn add_func(&self, name: &str, abi: &FuncSig, linkage: Linkage) -> FunctionValue<'ctx> {
         let func = self
             .module
             .add_function(name, abi.llvm_ty(self), Some(linkage));

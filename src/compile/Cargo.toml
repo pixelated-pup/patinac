@@ -9,20 +9,14 @@ errors.path = "../errors"
 ident.path = "../ident"
 ds.path = "../ds"
 irs.path = "../irs"
-parse.path = "../parse"
-nameres.path = "../nameres"
+#parse.path = "../parse"
+#nameres.path = "../nameres"
 typecheck.path = "../typecheck"
 lower.path = "../lower"
-codegen.path = "../codegen"
+#codegen.path = "../codegen"
 # External
 yansi = "1.0.1"
 argh = { version = "0.1.19", features = ["help"], default-features = false }
-derive_more = { version = "2.1.1", features = [
-    "display",
-    "from",
-    "error",
-    "into_iterator",
-] }
 
 [lints]
 workspace = true

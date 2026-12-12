@@ -14,16 +14,26 @@ use ident::Ident;
 /// A whole package, comprised of one or more modules. Generic over the contents of each module.
 #[derive(Debug)]
 pub struct Package {
+    name: String,
     modules: Arena<ModuleId, Module>,
     root_id: ModuleId,
 }
 
 impl Package {
-    /// Creates a new package with the given root module.
-    pub fn new(root: Module) -> Self {
+    /// Creates a new package with the given name and root module.
+    pub fn new(name: String) -> Self {
         let mut modules = Arena::new();
-        let root_id = modules.insert(root);
-        Self { modules, root_id }
+        let root_id = modules.insert(Module::new_root());
+        Self {
+            name,
+            modules,
+            root_id,
+        }
+    }
+
+    /// Returns the name of the package.
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     /// Returns the id for the root module.
@@ -44,11 +54,6 @@ impl Package {
     /// Inserts the provided module into the package, returning an ID for it.
     pub fn insert(&mut self, module: Module) -> ModuleId {
         self.modules.insert(module)
-    }
-
-    /// Returns the name of this package.
-    pub fn name(&self) -> Ident {
-        self.modules[self.root_id].name
     }
 
     /// Returns the textual path to the given module.
@@ -73,13 +78,33 @@ new_id_type! {
     pub struct ModuleId;
 }
 
-/// A module.
+/// A module. Has one-to-one correspondence with a file.
 #[derive(Debug)]
 pub struct Module {
+    /// The name of this module.
+    pub name: Ident,
     /// The parent module of this module, unless this is the root module.
     pub parent: Option<ModuleId>,
-    /// The name of this module, determined by it's filename.
-    pub name: Ident,
     /// Any child modules of this module.
     pub children: Vec<ModuleId>,
+}
+
+impl Module {
+    /// Contructs a new non-root module.
+    pub fn new(name: Ident, parent: ModuleId) -> Self {
+        Self {
+            name,
+            parent: Some(parent),
+            children: Vec::new(),
+        }
+    }
+
+    /// Constructs a new root module.
+    pub fn new_root() -> Self {
+        Self {
+            name: Ident::new("root"),
+            parent: None,
+            children: Vec::new(),
+        }
+    }
 }

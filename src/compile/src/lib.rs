@@ -49,9 +49,9 @@ pub struct Args {
 pub fn compile(args: Args) -> ExitCode {
     let Some(target) = Target::host() else {
         eprintln!(
-            "{}{}",
+            "{}: {}",
             "error".bright_red().bold(),
-            ": host platform is not a supported target".white().bold()
+            "host platform is not a supported target".white().bold()
         );
         return ExitCode::FAILURE;
     };
@@ -62,12 +62,7 @@ pub fn compile(args: Args) -> ExitCode {
     let (pkg, module_paths) = match gather::gather_modules(&args.src_path) {
         Ok(res) => res,
         Err(err) => {
-            eprintln!(
-                "{} {} {}",
-                "error".bright_red().bold(),
-                "gathering package modules:".white().bold(),
-                err.white().bold()
-            );
+            eprintln!("{}: {}", "error".bright_red().bold(), err.white().bold());
             return ExitCode::FAILURE;
         }
     };

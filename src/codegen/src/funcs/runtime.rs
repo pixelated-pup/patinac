@@ -6,12 +6,12 @@ impl<'ctx> CodegenState<'_, 'ctx> {
     pub(crate) fn malloc(&mut self) -> FunctionValue<'ctx> {
         let c_malloc = self.extern_func(
             "malloc",
-            self.ptr_ty().fn_type(&[self.int_ty().into()], false),
+            self.ty_ptr().fn_type(&[self.ty_i64().into()], false),
         );
 
         self.func(
             &symbol("malloc"),
-            self.ptr_ty().fn_type(&[self.int_ty().into()], false),
+            self.ty_ptr().fn_type(&[self.ty_i64().into()], false),
             |this, _, [size], [entry_block, panic_block, ret_block]| {
                 this.builder.position_at_end(entry_block);
                 let ptr = this
@@ -38,14 +38,14 @@ impl<'ctx> CodegenState<'_, 'ctx> {
     pub(crate) fn free(&self) -> FunctionValue<'ctx> {
         self.extern_func(
             "free",
-            self.ctx.void_type().fn_type(&[self.ptr_ty().into()], false),
+            self.ctx.void_type().fn_type(&[self.ty_ptr().into()], false),
         )
     }
 
     pub(crate) fn printf(&self) -> FunctionValue<'ctx> {
         self.extern_func(
             "printf",
-            self.ctx.i32_type().fn_type(&[self.ptr_ty().into()], true),
+            self.ctx.i32_type().fn_type(&[self.ty_ptr().into()], true),
         )
     }
 
@@ -59,7 +59,7 @@ impl<'ctx> CodegenState<'_, 'ctx> {
 
         self.func(
             &symbol("panic"),
-            self.ctx.void_type().fn_type(&[self.ptr_ty().into()], false),
+            self.ctx.void_type().fn_type(&[self.ty_ptr().into()], false),
             |this, _, [msg], [entry_block]| {
                 this.builder.position_at_end(entry_block);
                 this.build_call(this.printf(), &[msg]);

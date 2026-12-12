@@ -10,16 +10,16 @@ use crate::CodegenState;
 
 impl<'ctx> CodegenState<'_, 'ctx> {
     pub(crate) fn drop_func_ty(&self) -> FunctionType<'ctx> {
-        self.ctx.void_type().fn_type(&[self.ptr_ty().into()], false)
+        self.ctx.void_type().fn_type(&[self.ty_ptr().into()], false)
     }
 
     pub(crate) fn copy_func_ty(&self) -> FunctionType<'ctx> {
-        let ptr = self.ptr_ty().into();
+        let ptr = self.ty_ptr().into();
         self.ctx.void_type().fn_type(&[ptr, ptr], false)
     }
 
     pub(crate) fn equals_func_ty(&self) -> FunctionType<'ctx> {
-        let ptr = self.ptr_ty().into();
+        let ptr = self.ty_ptr().into();
         self.ctx.bool_type().fn_type(&[ptr, ptr], false)
     }
 
@@ -122,7 +122,7 @@ impl<'ctx> CodegenState<'_, 'ctx> {
 
                     // Get the environment.
                     let env = this.builder.build_struct_gep(ty, closure, 1, "").unwrap();
-                    let env = this.builder.build_load(this.ptr_ty(), env, "").unwrap();
+                    let env = this.builder.build_load(this.ty_ptr(), env, "").unwrap();
 
                     // Drop the environment.
                     this.build_drop(env_ty, env.into_pointer_value());
@@ -145,11 +145,8 @@ impl<'ctx> CodegenState<'_, 'ctx> {
                 let ty = this.closure_ty();
 
                 // Copy the source into the destination as-is.
-                let align = this.target.get_target_data().get_abi_alignment(&ty);
                 let size = ty.size_of().unwrap();
-                this.builder
-                    .build_memcpy(dst, align, src, align, size)
-                    .unwrap();
+                this.builder.build_memcpy(dst, 8, src, 8, size).unwrap();
 
                 // Don't need to do anything further if the environment is empty.
                 if !this.ty_ctx.is_zst(env_ty) {
@@ -160,7 +157,7 @@ impl<'ctx> CodegenState<'_, 'ctx> {
                     let src_env = this.builder.build_struct_gep(ty, src, 1, "").unwrap();
                     let src_env = this
                         .builder
-                        .build_load(this.ptr_ty(), src_env, "")
+                        .build_load(this.ty_ptr(), src_env, "")
                         .unwrap()
                         .into_pointer_value();
 

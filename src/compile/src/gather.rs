@@ -2,34 +2,38 @@
 
 use std::{
     error::Error,
-    fs::{self, DirEntry},
-    io,
+    fmt::{self, Display, Formatter},
+    fs, io,
     path::{Path, PathBuf},
 };
-
-use derive_more::Display;
 
 use ds::arena::SideArena;
 use ident::Ident;
 use irs::{Module, ModuleId, Package};
 
 /// Errors that can arise from [`gather_modules()`].
-#[derive(Debug, Display)]
+#[derive(Debug)]
 pub enum GatherError {
-    /// A user-specified file or directory can't be found.
-    #[display("{} not found", _0.display())]
+    InvalidSourcePath,
+    /// A file or directory can't be found.
     NotFound(PathBuf),
-    /// The `main.ptn` file can't be found at the expected location.
-    #[display("`main.ptn` file not found in {}", _0.display())]
-    NoMain(PathBuf),
-    /// The root file with the same name as the directory can't be found.
-    #[display("module root not found in {}", _0.display())]
-    NoRoot(PathBuf),
     /// A file or directory has a non-unicode name.
-    #[display("{} has a non-unicode name", _0.display())]
     NotUnicode(PathBuf),
     /// Some other IO error occured.
     IO(io::Error),
+}
+
+impl Display for GatherError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidSourcePath => {
+                "source path must be a directory or a file with the .ptn extension".fmt(f)
+            }
+            Self::NotFound(path) => write!(f, "file {} not found", path.display()),
+            Self::NotUnicode(path) => write!(f, "path \"{path:?}\" contains invalid unicode"),
+            Self::IO(error) => error.fmt(f),
+        }
+    }
 }
 
 impl Error for GatherError {
@@ -47,137 +51,110 @@ impl From<io::Error> for GatherError {
     }
 }
 
-/// Finds modules starting from a root path and gathers them into a [`Package`] and corresponding file paths.
+/// Finds modules starting from a path and gathers them into a [`Package`] and corresponding file paths.
 ///
-/// The root path should either be a directory containing a `main.ptn` file, or a standalone file with the `ptn` extension.
+/// The path should either be a directory containing a `root.ptn` file, or a standalone file with the `ptn` extension.
 ///
 /// # Errors
 /// Returns an error if any of the following occur:
 /// - Any file or directory encountered has a non-unicode name
-/// - The root path doesn't exist
-/// - The root path is a directory and doesn't contain a `main.ptn` file
-/// - The root path is a file that doesn't have the `ptn` extension
+/// - The path doesn't exist
+/// - The path is a directory and doesn't contain a `root.ptn` file
+/// - The path is a file that doesn't have the `ptn` extension
 /// - A module folder doesn't contain a `ptn` file with the same name as the folder
 /// - An [`io::Error`] occured while traversing the filesystem
-pub fn gather_modules(
-    root_path: &Path,
-) -> Result<(Package, SideArena<ModuleId, PathBuf>), GatherError> {
-    let is_dir = match fs::metadata(root_path) {
-        Ok(md) => md.is_dir(),
+pub fn gather_modules(path: &Path) -> Result<(Package, SideArena<ModuleId, PathBuf>), GatherError> {
+    let name = match path.file_prefix().unwrap().to_str() {
+        Some(str) => str.to_owned(),
+        None => return Err(GatherError::NotUnicode(path.to_path_buf())),
+    };
+
+    let mut package = Package::new(name);
+    let mut paths = SideArena::new();
+
+    let file_type = match fs::metadata(path) {
+        Ok(md) => md.file_type(),
         Err(err) => {
             let err = match err.kind() {
-                io::ErrorKind::NotFound => GatherError::NotFound(root_path.to_path_buf()),
+                io::ErrorKind::NotFound => GatherError::NotFound(path.to_path_buf()),
                 _ => GatherError::IO(err),
             };
             return Err(err);
         }
     };
 
-    let mut paths = SideArena::new();
-
-    let package = if is_dir {
-        let main_path = root_path.join("main.ptn");
-        if !main_path.exists() {
-            return Err(GatherError::NoMain(root_path.to_path_buf()));
-        }
-
-        let mut package = Package::new(Module {
-            parent: None,
-            name: Ident::new("main"),
-            children: Vec::new(),
-        });
-        let root_id = package.root();
-
-        let mut children = Vec::new();
-        for entry in fs::read_dir(root_path)? {
-            let entry = entry?;
-            if should_search(&entry, &main_path) {
-                children.push(gather_module(
-                    entry.path(),
-                    &mut package,
-                    &mut paths,
-                    Some(root_id),
-                )?);
-            }
-        }
-        package.get_mut(root_id).children = children;
-
-        paths.insert(root_id, main_path);
-        package
+    if file_type.is_dir() {
+        gather_dir(package.root(), path, &mut package, &mut paths)?;
+    } else if file_type.is_file() && path.extension().is_some_and(|ext| ext == "ptn") {
+        paths.insert(package.root(), path.to_path_buf());
     } else {
-        let name = match root_path.file_prefix().expect("path is a file").to_str() {
-            Some(str) => Ident::new(str),
-            None => return Err(GatherError::NotUnicode(root_path.to_path_buf())),
-        };
-        let package = Package::new(Module {
-            parent: None,
-            name,
-            children: Vec::new(),
-        });
-        paths.insert(package.root(), root_path.to_path_buf());
-        package
+        return Err(GatherError::InvalidSourcePath);
     };
 
     Ok((package, paths))
 }
 
-/// # Panics
-/// Panics if the provided path does not exist or ends in `..`.
+/// `path` is assumed to exist. If it does not exist, this function may panic, or later compilation may panic.
 fn gather_module(
     path: PathBuf,
+    parent: ModuleId,
     package: &mut Package,
     paths: &mut SideArena<ModuleId, PathBuf>,
-    parent: Option<ModuleId>,
-) -> Result<ModuleId, GatherError> {
-    let Some(name) = path
-        .file_prefix()
-        .expect("provided path shouldn't end in `..`")
-        .to_str()
-    else {
+) -> Result<Option<ModuleId>, GatherError> {
+    debug_assert!(path.exists());
+
+    if path == paths[parent] {
+        return Ok(None);
+    }
+
+    let file_type = fs::metadata(&path)?.file_type();
+    let is_dir = if file_type.is_dir() {
+        true
+    } else if file_type.is_file() && path.extension().is_some_and(|ext| ext == "ptn") {
+        false
+    } else {
+        return Ok(None);
+    };
+
+    let Some(name) = path.file_prefix().unwrap().to_str() else {
         return Err(GatherError::NotUnicode(path));
     };
 
-    if fs::metadata(&path)
-        .expect("provided path should exist")
-        .is_dir()
-    {
-        let mut root_path = path.join(name);
-        root_path.set_extension("ptn");
-        if !root_path.exists() {
-            return Err(GatherError::NoRoot(path));
-        }
+    let module = package.insert(Module::new(Ident::new(name), parent));
 
-        let root_id = package.insert(Module {
-            parent,
-            name: Ident::new(name),
-            children: Vec::new(),
-        });
-
-        let mut children = Vec::new();
-        for entry in fs::read_dir(path)? {
-            let entry = entry?;
-            if should_search(&entry, &root_path) {
-                children.push(gather_module(entry.path(), package, paths, Some(root_id))?);
-            }
-        }
-        package.get_mut(root_id).children = children;
-
-        paths.insert(root_id, root_path);
-        Ok(root_id)
+    if is_dir {
+        gather_dir(module, &path, package, paths)?;
     } else {
-        let id = package.insert(Module {
-            parent,
-            name: Ident::new(name),
-            children: Vec::new(),
-        });
-        paths.insert(id, path);
-        Ok(id)
+        paths.insert(module, path);
     }
+
+    Ok(Some(module))
 }
 
-fn should_search(entry: &DirEntry, parent: &Path) -> bool {
-    let not_parent = entry.path() != parent;
-    let right_type = entry.file_type().is_ok_and(|ft| ft.is_dir())
-        || entry.path().extension().is_some_and(|ext| ext == "ptn");
-    not_parent && right_type
+fn gather_dir(
+    module: ModuleId,
+    dir_path: &Path,
+    package: &mut Package,
+    paths: &mut SideArena<ModuleId, PathBuf>,
+) -> Result<(), GatherError> {
+    let path = {
+        let name = package.get(module).name;
+        let mut path = dir_path.join(&*name.str());
+        path.set_extension("ptn");
+        path
+    };
+    if !path.exists() {
+        return Err(GatherError::NotFound(path));
+    }
+    paths.insert(module, path);
+
+    let mut children = Vec::new();
+    for entry in fs::read_dir(dir_path)? {
+        if let Some(child) = gather_module(entry?.path(), module, package, paths)? {
+            children.push(child);
+        }
+    }
+    package.get_mut(module).children = children;
+
+    Ok(())
 }

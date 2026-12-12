@@ -5,7 +5,7 @@ use inkwell::{
 
 use crate::{
     CodegenState,
-    abi::{FuncAbi, ParamAttrs, PassMode},
+    abi::{FuncSig, ParamAttrs, PassMode},
 };
 
 macro_rules! simple_attrs {
@@ -44,12 +44,12 @@ impl<'ctx> CodegenState<'_, 'ctx> {
 
     pub fn sret(&self, size: u32) -> Attribute {
         self.ctx
-            .create_type_attribute(attr_id("sret"), self.byte_ty().array_type(size).into())
+            .create_type_attribute(attr_id("sret"), self.ty_i8().array_type(size).into())
     }
 
     pub fn byval(&self, size: u32) -> Attribute {
         self.ctx
-            .create_type_attribute(attr_id("byval"), self.byte_ty().array_type(size).into())
+            .create_type_attribute(attr_id("byval"), self.ty_i8().array_type(size).into())
     }
 
     pub fn align(&self, align: u32) -> Attribute {
@@ -66,7 +66,7 @@ impl<'ctx> CodegenState<'_, 'ctx> {
     // const CapturesAddress  = 0b110;
     // const CapturesReadOnly = 0b100;
 
-    pub fn apply_attrs(&self, func: FunctionValue<'ctx>, abi: &FuncAbi) {
+    pub fn apply_attrs(&self, func: FunctionValue<'ctx>, abi: &FuncSig) {
         let ret_layout = self.ty_ctx.layout_of(abi.ret.ty);
         if ret_layout.uninhabited {
             func.add_attribute(AttributeLoc::Function, self.noreturn());

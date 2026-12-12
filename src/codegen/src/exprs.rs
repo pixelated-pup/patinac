@@ -88,7 +88,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
                 let scrutinee = self.emit_value(func, scrutinee).into_int_value();
                 let targets: Vec<_> = targets
                     .iter()
-                    .map(|(value, block)| (self.const_uint(*value), blocks[*block]))
+                    .map(|(value, block)| (self.const_i64_unsigned(*value), blocks[*block]))
                     .collect();
                 self.builder
                     .build_switch(scrutinee, blocks[*otherwise], &targets)
@@ -207,10 +207,10 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
 
     fn emit_lit(&self, lit: &LitValue) -> BasicValueEnum<'ctx> {
         match lit {
-            LitValue::Int(value) => self.const_int(*value).as_basic_value_enum(),
-            LitValue::UInt(value) => self.const_uint(*value).as_basic_value_enum(),
-            LitValue::Byte(value) => self.const_byte(*value).as_basic_value_enum(),
-            LitValue::Float(value) => self.const_float(*value).as_basic_value_enum(),
+            LitValue::Int(value) => self.const_i64_signed(*value).as_basic_value_enum(),
+            LitValue::UInt(value) => self.const_i64_unsigned(*value).as_basic_value_enum(),
+            LitValue::Byte(value) => self.const_i8(*value).as_basic_value_enum(),
+            LitValue::Float(value) => self.const_f64(*value).as_basic_value_enum(),
             LitValue::Bool(value) => self.const_bool(*value).as_basic_value_enum(),
         }
     }
@@ -422,11 +422,11 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
 
                 // Extract environment from closure and add it to arguments.
                 let env = self.build_gep(closure, 8);
-                let env = self.builder.build_load(self.ptr_ty(), env, "").unwrap();
+                let env = self.builder.build_load(self.ty_ptr(), env, "").unwrap();
                 args.push(env.as_basic_value_enum().into());
 
                 // Extract function pointer from closure and call it.
-                let func = self.builder.build_load(self.ptr_ty(), closure, "").unwrap();
+                let func = self.builder.build_load(self.ty_ptr(), closure, "").unwrap();
                 let func_ty = self.func_ty(params, *ret_ty, true);
                 self.build_indirect_call(func_ty, func.into_pointer_value(), &args)
             }

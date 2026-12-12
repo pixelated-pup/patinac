@@ -42,7 +42,7 @@ use irs::{
     ty::{DefId, FieldId, Param, Ty, TyContext, TyId},
 };
 
-use abi::FuncAbi;
+use abi::FuncSig;
 
 pub use config::*;
 
@@ -70,7 +70,7 @@ struct CodegenState<'ext, 'ctx> {
     ctx: &'ctx Context,
     builder: Builder<'ctx>,
     module: Module<'ctx>,
-    target: TargetMachine,
+    target: Target,
     funcs: SideArena<DefId, FunctionValue<'ctx>>,
 }
 
@@ -81,29 +81,20 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
     /// Panics if the target machine could not be created.
     fn new(
         pkg: &'ext Package,
+        pkg_name: &str,
         mir: &'ext Mir,
         ty_ctx: &'ext TyContext,
         ctx: &'ctx Context,
         target: Target,
-        package_name: &str,
     ) -> Self {
-        let module = ctx.create_module(package_name);
-
-        LLVMTarget::initialize_all(&InitializationConfig::default());
-        let triple = target.triple();
-        let target = LLVMTarget::from_triple(&triple).unwrap();
-        let target_machine = target
-            .create_target_machine_from_options(&triple, TargetMachineOptions::default())
-            .unwrap();
-
         Self {
             pkg,
             mir,
             ty_ctx,
             ctx,
             builder: ctx.create_builder(),
-            module,
-            target: target_machine,
+            module: ctx.create_module(pkg_name),
+            target,
             funcs: SideArena::new(),
         }
     }
@@ -123,7 +114,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
 
         if let Some(main) = self.ty_ctx.main() {
             let i32_ty = self.ctx.i32_type();
-            let ty = i32_ty.fn_type(&[i32_ty.into(), self.ptr_ty().into()], false);
+            let ty = i32_ty.fn_type(&[i32_ty.into(), self.ty_ptr().into()], false);
             let func = self.add_func("main", ty, true);
 
             self.builder
@@ -142,14 +133,21 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
 
         self.module.verify().unwrap();
 
+        LLVMTarget::initialize_all(&InitializationConfig::default());
+        let triple = self.target.triple();
+        let target_machine = LLVMTarget::from_triple(&triple)
+            .unwrap()
+            .create_target_machine_from_options(&triple, TargetMachineOptions::default())
+            .unwrap();
+
         self.module
-            .set_data_layout(&self.target.get_target_data().get_data_layout());
-        self.module.set_triple(&self.target.get_triple());
+            .set_data_layout(&target_machine.get_target_data().get_data_layout());
+        self.module.set_triple(&self.target.triple());
 
         self.module
             .run_passes(
                 &opt_level.opt_string(),
-                &self.target,
+                &target_machine,
                 PassBuilderOptions::create(),
             )
             .unwrap();
@@ -157,7 +155,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
         match mode {
             CodegenMode::IRDump => self.module.print_to_stderr(),
             CodegenMode::Emit(path) => {
-                self.target
+                target_machine
                     .write_to_file(&self.module, FileType::Object, &path)
                     .unwrap();
             }
@@ -228,26 +226,23 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
     #[expect(clippy::as_conversions, reason = "accessing enum discriminant")]
     fn build_indirect_call(
         &self,
-        func_ty: FunctionType<'ctx>,
-        func_ptr: PointerValue<'ctx>,
+        sig: FuncSig,
+        ptr: PointerValue<'ctx>,
         args: &[BasicMetadataValueEnum<'ctx>],
     ) -> Option<BasicValueEnum<'ctx>> {
-        let call = self
-            .builder
-            .build_indirect_call(func_ty, func_ptr, args, "")
-            .unwrap();
+        let ty = sig.llvm_ty(self);
+        let call = self.builder.build_indirect_call(ty, ptr, args, "").unwrap();
         call.set_call_convention(LLVMCallConv::LLVMFastCallConv as u32);
         call.try_as_basic_value().basic()
     }
 
     fn lower_ty(&self, ty: TyId) -> BasicTypeEnum<'ctx> {
         let layout = self.ty_ctx.layout_of(ty);
-
-        let lowered_ty = match self.ty_ctx.get_ty(ty) {
-            Ty::Int | Ty::UInt => self.int_ty().as_basic_type_enum(),
-            Ty::Byte => self.byte_ty().as_basic_type_enum(),
-            Ty::Float => self.float_ty().as_basic_type_enum(),
-            Ty::Bool => self.bool_ty().as_basic_type_enum(),
+        match self.ty_ctx.get_ty(ty) {
+            Ty::Int | Ty::UInt => self.ty_i64().as_basic_type_enum(),
+            Ty::Byte => self.ty_i8().as_basic_type_enum(),
+            Ty::Float => self.ty_f64().as_basic_type_enum(),
+            Ty::Bool => self.ty_bool().as_basic_type_enum(),
             Ty::Tuple(elem_tys) => {
                 let field_tys: Vec<_> = layout
                     .field_layout
@@ -272,39 +267,26 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
                 self.ctx.struct_type(&field_tys, false).as_basic_type_enum()
             }
             Ty::Var(_) | Ty::IntVar(_) => panic!("ICE: Type variables in codegen"),
-        };
-
-        assert_eq!(
-            self.target.get_target_data().get_store_size(&lowered_ty),
-            layout.size.into(),
-            "ty: {ty:?}"
-        );
-        assert_eq!(
-            self.target.get_target_data().get_abi_alignment(&lowered_ty),
-            layout.align,
-            "ty: {ty:?}"
-        );
-
-        lowered_ty
+        }
     }
 
-    fn int_ty(&self) -> IntType<'ctx> {
+    fn ty_i64(&self) -> IntType<'ctx> {
         self.ctx.i64_type()
     }
 
-    fn byte_ty(&self) -> IntType<'ctx> {
+    fn ty_i8(&self) -> IntType<'ctx> {
         self.ctx.i8_type()
     }
 
-    fn float_ty(&self) -> FloatType<'ctx> {
+    fn ty_f64(&self) -> FloatType<'ctx> {
         self.ctx.f64_type()
     }
 
-    fn bool_ty(&self) -> IntType<'ctx> {
+    fn ty_bool(&self) -> IntType<'ctx> {
         self.ctx.bool_type()
     }
 
-    fn void_ty(&self) -> VoidType<'ctx> {
+    fn ty_void(&self) -> VoidType<'ctx> {
         self.ctx.void_type()
     }
 
@@ -313,13 +295,13 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
             .struct_type(
                 &[
                     // Function
-                    self.ptr_ty().into(),
+                    self.ty_ptr().into(),
                     // Environment
-                    self.ptr_ty().into(),
+                    self.ty_ptr().into(),
                     // Drop
-                    self.ptr_ty().into(),
+                    self.ty_ptr().into(),
                     // Copy
-                    self.ptr_ty().into(),
+                    self.ty_ptr().into(),
                 ],
                 false,
             )
@@ -333,7 +315,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
                 if self.ty_ctx.is_zst(p.ty) {
                     None // Skip passing ZSTs.
                 } else if p.mutable || self.ty_ctx.is_indirect(p.ty) {
-                    Some(self.ptr_ty().into()) // Pass by pointer for mutable parameters or indirect types.
+                    Some(self.ty_ptr().into()) // Pass by pointer for mutable parameters or indirect types.
                 } else {
                     Some(self.lower_ty(p.ty).into()) // Pass by value otherwise.
                 }
@@ -342,55 +324,55 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
 
         // Add parameter for environment if needed.
         if env {
-            param_tys.push(self.ptr_ty().into());
+            param_tys.push(self.ty_ptr().into());
         }
 
         // Add parameter for return pointer if needed.
         match self.ty_ctx.layout_of(ret_ty).pass_kind {
             PassKind::DontPass => self.ctx.void_type().fn_type(&param_tys, false),
             PassKind::ByPointer => {
-                param_tys.insert(0, self.ptr_ty().into());
+                param_tys.insert(0, self.ty_ptr().into());
                 self.ctx.void_type().fn_type(&param_tys, false)
             }
             PassKind::Direct => self.lower_ty(ret_ty).fn_type(&param_tys, false),
         }
     }
 
-    fn ptr_ty(&self) -> PointerType<'ctx> {
+    fn ty_ptr(&self) -> PointerType<'ctx> {
         self.ctx.ptr_type(AddressSpace::default())
     }
 
-    fn const_int(&self, value: i64) -> IntValue<'ctx> {
-        self.int_ty().const_int(value.cast_unsigned(), false)
+    fn const_i64_signed(&self, value: i64) -> IntValue<'ctx> {
+        self.ty_i64().const_int(value.cast_unsigned(), false)
     }
 
-    fn const_uint(&self, value: u64) -> IntValue<'ctx> {
-        self.int_ty().const_int(value, false)
+    fn const_i64_unsigned(&self, value: u64) -> IntValue<'ctx> {
+        self.ty_i64().const_int(value, false)
     }
 
-    fn const_byte(&self, value: u8) -> IntValue<'ctx> {
-        self.byte_ty().const_int(u64::from(value), false)
+    fn const_i8(&self, value: u8) -> IntValue<'ctx> {
+        self.ty_i8().const_int(u64::from(value), false)
     }
 
-    fn const_float(&self, value: f64) -> FloatValue<'ctx> {
-        self.float_ty().const_float(value)
+    fn const_f64(&self, value: f64) -> FloatValue<'ctx> {
+        self.ty_f64().const_float(value)
     }
 
     fn const_bool(&self, value: bool) -> IntValue<'ctx> {
         match value {
-            true => self.bool_ty().const_all_ones(),
-            false => self.bool_ty().const_zero(),
+            true => self.ty_bool().const_all_ones(),
+            false => self.ty_bool().const_zero(),
         }
     }
 
     fn const_null(&self) -> PointerValue<'ctx> {
-        self.ptr_ty().const_null()
+        self.ty_ptr().const_null()
     }
 
     fn dangling(&self, ty: TyId) -> PointerValue<'ctx> {
         let align = self.ty_ctx.layout_of(ty).align;
         self.builder
-            .build_int_to_ptr(self.const_uint(align.into()), self.ptr_ty(), "")
+            .build_int_to_ptr(self.const_i64_unsigned(align.into()), self.ty_ptr(), "")
             .unwrap()
     }
 
@@ -414,7 +396,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
         let layout = self.ty_ctx.layout_of(local.ty);
         let alloc = self
             .builder
-            .build_alloca(self.byte_ty().array_type(layout.size), name)
+            .build_alloca(self.ty_i8().array_type(layout.size), name)
             .unwrap();
         alloc
             .as_instruction_value()
@@ -428,10 +410,10 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
     }
 
     fn build_gep(&self, base: PointerValue<'ctx>, offset: u32) -> PointerValue<'ctx> {
-        let offset = self.const_uint(offset.into());
+        let offset = self.const_i64_unsigned(offset.into());
         unsafe {
             self.builder
-                .build_in_bounds_gep(self.byte_ty(), base, &[offset], "")
+                .build_in_bounds_gep(self.ty_i8(), base, &[offset], "")
                 .unwrap()
         }
     }
@@ -454,10 +436,10 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
 
     fn build_read(&mut self, ty: TyId, place: PointerValue<'ctx>) -> BasicValueEnum<'ctx> {
         match self.ty_ctx.get_ty(ty) {
-            Ty::Int | Ty::UInt => self.builder.build_load(self.int_ty(), place, "").unwrap(),
-            Ty::Byte => self.builder.build_load(self.byte_ty(), place, "").unwrap(),
-            Ty::Bool => self.builder.build_load(self.bool_ty(), place, "").unwrap(),
-            Ty::Float => self.builder.build_load(self.float_ty(), place, "").unwrap(),
+            Ty::Int | Ty::UInt => self.builder.build_load(self.ty_i64(), place, "").unwrap(),
+            Ty::Byte => self.builder.build_load(self.ty_i8(), place, "").unwrap(),
+            Ty::Bool => self.builder.build_load(self.ty_bool(), place, "").unwrap(),
+            Ty::Float => self.builder.build_load(self.ty_f64(), place, "").unwrap(),
             Ty::Tuple(_) | Ty::Func(_, _) | Ty::Named { .. } => place.as_basic_value_enum(),
             Ty::Var(_) | Ty::IntVar(_) => panic!("ICE: Type variable in codegen"),
         }
@@ -494,7 +476,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
                     .unwrap();
                 let copy_func = self
                     .builder
-                    .build_load(self.ptr_ty(), copy_func, "")
+                    .build_load(self.ty_ptr(), copy_func, "")
                     .unwrap();
                 self.builder
                     .build_indirect_call(
@@ -527,7 +509,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
                     .unwrap();
                 let drop_func = self
                     .builder
-                    .build_load(self.ptr_ty(), drop_func, "")
+                    .build_load(self.ty_ptr(), drop_func, "")
                     .unwrap();
                 self.builder
                     .build_indirect_call(
@@ -581,12 +563,12 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
                 // Load the function pointers, which are stored first in the closures.
                 let lhs_func = self
                     .builder
-                    .build_load(self.ptr_ty(), lhs.into_pointer_value(), "")
+                    .build_load(self.ty_ptr(), lhs.into_pointer_value(), "")
                     .unwrap()
                     .into_pointer_value();
                 let rhs_func = self
                     .builder
-                    .build_load(self.ptr_ty(), rhs.into_pointer_value(), "")
+                    .build_load(self.ty_ptr(), rhs.into_pointer_value(), "")
                     .unwrap()
                     .into_pointer_value();
 
@@ -622,18 +604,18 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
             self.dangling(ty)
         } else {
             let malloc = self.malloc();
-            self.build_call(malloc, &[self.const_uint(layout.size.into()).into()])
-                .unwrap()
-                .into_pointer_value()
+            self.build_call(
+                malloc,
+                &[self.const_i64_unsigned(layout.size.into()).into()],
+            )
+            .unwrap()
+            .into_pointer_value()
         }
     }
 
     fn build_memcpy(&self, ty: TyId, dst: PointerValue<'ctx>, src: PointerValue<'ctx>) {
         let layout = self.ty_ctx.layout_of(ty);
-        let size = self
-            .ctx
-            .ptr_sized_int_type(&self.target.get_target_data(), None)
-            .const_int(layout.size.into(), false);
+        let size = self.const_i64_unsigned(layout.size.into());
         self.builder
             .build_memcpy(dst, layout.align, src, layout.align, size)
             .unwrap();

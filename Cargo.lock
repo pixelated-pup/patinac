@@ -106,15 +106,11 @@ name = "compile"
 version = "0.1.0"
 dependencies = [
  "argh",
- "codegen",
- "derive_more",
  "ds",
  "errors",
  "ident",
  "irs",
  "lower",
- "nameres",
- "parse",
  "typecheck",
  "yansi",
 ]

@@ -99,6 +99,21 @@ impl<I: Id, V> Default for SideArena<I, V> {
     }
 }
 
+impl<I: Id, V> FromIterator<(I, V)> for SideArena<I, V> {
+    fn from_iter<T: IntoIterator<Item = (I, V)>>(iter: T) -> Self {
+        let iter = iter.into_iter();
+
+        let mut arena = Self::new();
+        arena.reserve(iter.size_hint().0);
+
+        for (id, value) in iter {
+            arena.insert(id, value);
+        }
+
+        arena
+    }
+}
+
 impl<I: Id, V> Index<I> for SideArena<I, V> {
     type Output = V;
 
