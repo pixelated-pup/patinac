@@ -53,6 +53,8 @@ impl<'ctx> CodegenState<'_, 'ctx> {
             self.copy_func_ty(),
             |this, _, [dst, src], [entry_block]| {
                 this.builder.position_at_end(entry_block);
+
+                // TODO: Remove this use of trivial?
                 if this.ty_ctx.is_trivial(ty) {
                     this.build_memcpy(ty, dst, src);
                 } else {

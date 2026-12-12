@@ -129,19 +129,7 @@ pub fn compile(args: Args) -> ExitCode {
         CodegenMode::Emit(args.src_path.with_extension("o"))
     };
 
-    codegen::emit(
-        &pkg,
-        &mir,
-        &ty_ctx,
-        args.opt_level,
-        mode,
-        target,
-        &args
-            .src_path
-            .file_name()
-            .expect("we read from the file earlier, so we know it is a file")
-            .to_string_lossy(),
-    );
+    codegen::emit(&pkg, &mir, &ty_ctx, args.opt_level, mode, target);
 
     eprintln!(
         "{} in {}ms",

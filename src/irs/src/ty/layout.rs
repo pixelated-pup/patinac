@@ -32,10 +32,11 @@ pub struct FieldLayout {
 }
 
 impl TyContext {
+    /// TODO: Caching
     /// # Panics
     /// Panics if the provided type is a [`Ty::Var`] or [`Ty::IntVar`].
-    pub fn layout_of(&self, ty: TyId) -> &Layout {
-        let layout = match self.get_ty(ty) {
+    pub fn layout_of(&self, ty: TyId) -> Layout {
+        match self.get_ty(ty) {
             Ty::Int | Ty::UInt | Ty::Float => Layout {
                 size: 8,
                 align: 8,
@@ -74,14 +75,6 @@ impl TyContext {
 
                 size += (align - (size % align)) % align;
 
-                // let pass_kind = if size == 0 {
-                //     PassKind::DontPass
-                // } else if size <= 8 {
-                //     PassKind::Direct
-                // } else {
-                //     PassKind::ByPointer
-                // };
-
                 Layout {
                     size,
                     align,
@@ -103,18 +96,8 @@ impl TyContext {
                 module,
             } => todo!(),
             Ty::Var(_) | Ty::IntVar(_) => panic!("Attempted to compute layout of type variable"),
-        };
-
-        todo!()
+        }
     }
-
-    // pub fn is_indirect(&self, ty: TyId) -> bool {
-    //     self.layout_of(ty).pass_kind == PassKind::ByPointer
-    // }
-
-    // pub fn should_pass(&self, ty: TyId) -> bool {
-    //     self.layout_of(ty).pass_kind != PassKind::DontPass
-    // }
 
     pub fn is_zst(&self, ty: TyId) -> bool {
         self.layout_of(ty).size == 0

@@ -14,31 +14,23 @@ use ident::Ident;
 /// A whole package, comprised of one or more modules. Generic over the contents of each module.
 #[derive(Debug)]
 pub struct Package {
-    name: String,
+    /// The name of the package.
+    pub name: String,
+    /// The ID of the root module.
+    pub root: ModuleId,
     modules: Arena<ModuleId, Module>,
-    root_id: ModuleId,
 }
 
 impl Package {
     /// Creates a new package with the given name and root module.
     pub fn new(name: String) -> Self {
         let mut modules = Arena::new();
-        let root_id = modules.insert(Module::new_root());
+        let root = modules.insert(Module::new_root());
         Self {
             name,
+            root,
             modules,
-            root_id,
         }
-    }
-
-    /// Returns the name of the package.
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// Returns the id for the root module.
-    pub const fn root(&self) -> ModuleId {
-        self.root_id
     }
 
     /// Returns a reference to the module associated with the given ID.

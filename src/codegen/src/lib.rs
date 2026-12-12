@@ -57,10 +57,9 @@ pub fn emit(
     opt_level: OptLevel,
     mode: CodegenMode,
     target: Target,
-    package_name: &str,
 ) {
     let ctx = Context::create();
-    CodegenState::new(pkg, mir, ty_ctx, &ctx, target, package_name).emit(opt_level, mode);
+    CodegenState::new(pkg, mir, ty_ctx, &ctx, target).emit(opt_level, mode);
 }
 
 struct CodegenState<'ext, 'ctx> {
@@ -81,7 +80,6 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
     /// Panics if the target machine could not be created.
     fn new(
         pkg: &'ext Package,
-        pkg_name: &str,
         mir: &'ext Mir,
         ty_ctx: &'ext TyContext,
         ctx: &'ctx Context,
@@ -93,7 +91,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
             ty_ctx,
             ctx,
             builder: ctx.create_builder(),
-            module: ctx.create_module(pkg_name),
+            module: ctx.create_module(&pkg.name),
             target,
             funcs: SideArena::new(),
         }

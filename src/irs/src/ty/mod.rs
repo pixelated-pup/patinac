@@ -15,20 +15,15 @@ use foldhash::fast::RandomState as FoldRandomState;
 use itertools::Itertools as _;
 use ordermap::OrderMap;
 
-use ds::{
-    arena::{Arena, SideArena},
-    new_id_type,
-    unif_table::UnifTable,
-};
+use ds::{arena::Arena, new_id_type, unif_table::UnifTable};
 use ident::Ident;
 
-use crate::{ModuleId, hir::VarId, ty::layout::Layout};
+use crate::{ModuleId, hir::VarId};
 
 /// Interns and unifies types.
 pub struct TyContext {
     store: OrderMap<Ty, TyId, FoldRandomState>,
     unif_table: RefCell<UnifTable<TyId>>,
-    layouts: SideArena<TyId, Layout>,
     defs: Arena<DefId, DefInfo>,
     main: Option<DefId>,
     int: TyId,
@@ -65,7 +60,6 @@ impl TyContext {
         Self {
             store,
             unif_table: RefCell::new(unif_table),
-            layouts: SideArena::new(),
             defs: Arena::new(),
             main: None,
             int,
@@ -270,7 +264,9 @@ new_id_type! {
 /// A named record field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Field {
+    /// The type of the field.
     pub ty: TyId,
+    /// The name of the field.
     pub ident: Ident,
 }
 

@@ -84,9 +84,9 @@ pub fn gather_modules(path: &Path) -> Result<(Package, SideArena<ModuleId, PathB
     };
 
     if file_type.is_dir() {
-        gather_dir(package.root(), path, &mut package, &mut paths)?;
+        gather_dir(package.root, path, &mut package, &mut paths)?;
     } else if file_type.is_file() && path.extension().is_some_and(|ext| ext == "ptn") {
-        paths.insert(package.root(), path.to_path_buf());
+        paths.insert(package.root, path.to_path_buf());
     } else {
         return Err(GatherError::InvalidSourcePath);
     };

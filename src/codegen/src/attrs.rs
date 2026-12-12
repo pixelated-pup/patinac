@@ -32,14 +32,16 @@ pub enum AllocKind {
 
 impl<'ctx> CodegenState<'_, 'ctx> {
     simple_attrs! {
-        nonnull
-        noundef
+        nofree
         noalias
+        noundef
+        nonnull
         readonly
         writeable
+        zeroext
+        dead_on_return
         noreturn
         nounwind
-        dead_on_return
     }
 
     pub fn sret(&self, size: u32) -> Attribute {
