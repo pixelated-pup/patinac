@@ -11,12 +11,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
             .iter()
             .map(|p| {
                 if p.mutable {
-                    let mode = PassMode::Pointer(
-                        ParamAttrs::NoFree
-                            | ParamAttrs::NonNull
-                            | ParamAttrs::NoUndef
-                            | ParamAttrs::Writable,
-                    );
+                    let mode = PassMode::Pointer(ParamAttrs::DEFAULT_PTR_ATTRS);
                     ParamAbi { ty: p.ty, mode }
                 } else {
                     self.param_abi_x64(p.ty)
@@ -42,20 +37,10 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
                 } else if matches!(layout.size, 1 | 2 | 4) {
                     PassMode::Direct(ParamAttrs::NoUndef | ParamAttrs::ZeroExt)
                 } else {
-                    PassMode::Pointer(
-                        ParamAttrs::NoFree
-                            | ParamAttrs::NonNull
-                            | ParamAttrs::NoUndef
-                            | ParamAttrs::Writable,
-                    )
+                    PassMode::Pointer(ParamAttrs::DEFAULT_PTR_ATTRS)
                 }
             }
-            Ty::Func(_, _) => PassMode::Pointer(
-                ParamAttrs::NoFree
-                    | ParamAttrs::NonNull
-                    | ParamAttrs::NoUndef
-                    | ParamAttrs::Writable,
-            ),
+            Ty::Func(_, _) => PassMode::Pointer(ParamAttrs::DEFAULT_PTR_ATTRS),
             Ty::Var(_) | Ty::IntVar(_) => panic!("ICE: Type variable in codegen"),
         };
         ParamAbi { ty, mode }

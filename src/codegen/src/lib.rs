@@ -21,8 +21,11 @@ use inkwell::{
     attributes::AttributeLoc,
     basic_block::BasicBlock,
     builder::Builder,
-    context::Context,
-    llvm_sys::LLVMCallConv,
+    context::{AsContextRef, Context},
+    llvm_sys::{
+        LLVMCallConv,
+        core::{LLVMByteTypeInContext, LLVMGetByteTypeWidth},
+    },
     module::{Linkage, Module},
     passes::PassBuilderOptions,
     targets::{
@@ -113,7 +116,8 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
         if let Some(main) = self.ty_ctx.main() {
             let i32_ty = self.ctx.i32_type();
             let ty = i32_ty.fn_type(&[i32_ty.into(), self.ty_ptr().into()], false);
-            let func = self.add_func("main", ty, true);
+            let func = self.module.add_function("main", ty, None);
+            func.set_call_conventions(LLVMCallConv::LLVMCCallConv as u32);
 
             self.builder
                 .position_at_end(self.ctx.append_basic_block(func, ""));
@@ -243,7 +247,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
             Ty::Bool => self.ty_bool().as_basic_type_enum(),
             Ty::Tuple(elem_tys) => {
                 let field_tys: Vec<_> = layout
-                    .field_layout
+                    .fields
                     .as_ref()
                     .expect("ICE: Tuple type with no field layout")
                     .order
@@ -252,10 +256,10 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
                     .collect();
                 self.ctx.struct_type(&field_tys, false).as_basic_type_enum()
             }
-            Ty::Func(..) => self.closure_ty(),
+            Ty::Func(..) => self.ty_closure(),
             Ty::Named { fields, .. } => {
                 let field_tys: Vec<_> = layout
-                    .field_layout
+                    .fields
                     .as_ref()
                     .expect("ICE: Tuple type with no field layout")
                     .order
@@ -284,11 +288,25 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
         self.ctx.bool_type()
     }
 
+    fn ty_ptr(&self) -> PointerType<'ctx> {
+        self.ctx.ptr_type(AddressSpace::default())
+    }
+
     fn ty_void(&self) -> VoidType<'ctx> {
         self.ctx.void_type()
     }
 
-    fn closure_ty(&self) -> BasicTypeEnum<'ctx> {
+    fn ty_closure(&self) -> BasicTypeEnum<'ctx> {
+        match self.ty_ptr().as_basic_type_enum() {
+            BasicTypeEnum::ArrayType(array_type) => todo!(),
+            BasicTypeEnum::FloatType(float_type) => todo!(),
+            BasicTypeEnum::IntType(int_type) => todo!(),
+            BasicTypeEnum::PointerType(pointer_type) => todo!(),
+            BasicTypeEnum::StructType(struct_type) => todo!(),
+            BasicTypeEnum::VectorType(vector_type) => todo!(),
+            BasicTypeEnum::ScalableVectorType(scalable_vector_type) => todo!(),
+        }
+
         self.ctx
             .struct_type(
                 &[
@@ -334,10 +352,6 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
             }
             PassKind::Direct => self.lower_ty(ret_ty).fn_type(&param_tys, false),
         }
-    }
-
-    fn ty_ptr(&self) -> PointerType<'ctx> {
-        self.ctx.ptr_type(AddressSpace::default())
     }
 
     fn const_i64_signed(&self, value: i64) -> IntValue<'ctx> {
@@ -425,7 +439,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
         let offset = self
             .ty_ctx
             .layout_of(ty)
-            .field_layout
+            .fields
             .as_ref()
             .expect("Attempted to access a field of a type without fields")
             .offsets[field];
@@ -470,7 +484,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
             Ty::Func(_, _) => {
                 let copy_func = self
                     .builder
-                    .build_struct_gep(self.closure_ty(), src, 3, "")
+                    .build_struct_gep(self.ty_closure(), src, 3, "")
                     .unwrap();
                 let copy_func = self
                     .builder
@@ -503,7 +517,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
             Ty::Func(_, _) => {
                 let drop_func = self
                     .builder
-                    .build_struct_gep(self.closure_ty(), place, 2, "")
+                    .build_struct_gep(self.ty_closure(), place, 2, "")
                     .unwrap();
                 let drop_func = self
                     .builder

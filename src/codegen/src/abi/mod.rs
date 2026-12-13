@@ -1,4 +1,5 @@
 mod arm64;
+mod sysv64;
 mod x64;
 
 use inkwell::{
@@ -85,6 +86,11 @@ bitflags::bitflags! {
 }
 
 impl ParamAttrs {
+    pub const DEFAULT_PTR_ATTRS: Self = Self::NoFree
+        .union(Self::NonNull)
+        .union(Self::NoUndef)
+        .union(Self::Writable);
+
     pub fn apply<'ctx>(
         self,
         state: &CodegenState<'_, 'ctx>,
@@ -153,10 +159,6 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
             CCallConv::X64 => self.func_sig_x64(params, ret_ty),
             CCallConv::ARM64 => self.func_sig_arm64(params, ret_ty),
         }
-    }
-
-    fn func_sig_sysv64(&self, params: &[Param], ret_ty: TyId) -> FuncSig {
-        todo!()
     }
 
     // fn get_pass_mode(&self, ty: TyId, ret: bool) -> PassMode {

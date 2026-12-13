@@ -15,7 +15,7 @@ use crate::{CodegenState, abi::FuncSig};
 pub struct FunctionContext<'st, 'ext, 'ctx> {
     state: &'st mut CodegenState<'ext, 'ctx>,
     def: DefId,
-    func_abi: FuncSig,
+    func_sig: FuncSig,
     mir_func: &'ext Func,
     llvm_func: FunctionValue<'ctx>,
     locals: SideArena<LocalId, PointerValue<'ctx>>,
@@ -30,14 +30,13 @@ impl<'st, 'ext, 'ctx> FunctionContext<'st, 'ext, 'ctx> {
 
         let mir_func = state.mir.func(def);
 
-        //let func_ty = func_abi.llvm_ty(state);
         let llvm_func = state.add_func(&name, &func_sig, Linkage::Internal);
         state.funcs.insert(def, llvm_func);
 
         Self {
             state,
             def,
-            func_abi: func_sig,
+            func_sig,
             mir_func,
             llvm_func,
             locals: SideArena::new(),

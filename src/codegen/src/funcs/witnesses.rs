@@ -120,7 +120,7 @@ impl<'ctx> CodegenState<'_, 'ctx> {
 
                 // Don't need to do anything if the environment is empty.
                 if !this.ty_ctx.is_zst(env_ty) {
-                    let ty = this.closure_ty();
+                    let ty = this.ty_closure();
 
                     // Get the environment.
                     let env = this.builder.build_struct_gep(ty, closure, 1, "").unwrap();
@@ -144,7 +144,7 @@ impl<'ctx> CodegenState<'_, 'ctx> {
             self.copy_func_ty(),
             |this, _, [dst, src], [entry_block]| {
                 this.builder.position_at_end(entry_block);
-                let ty = this.closure_ty();
+                let ty = this.ty_closure();
 
                 // Copy the source into the destination as-is.
                 let size = ty.size_of().unwrap();

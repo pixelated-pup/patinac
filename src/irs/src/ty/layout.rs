@@ -13,7 +13,7 @@ pub struct Layout {
     pub align: u32,
     pub uninhabited: bool,
     /// Field layout, if this is a record or tuple.
-    pub field_layout: Option<FieldLayout>,
+    pub fields: Option<FieldLayout>,
 }
 
 impl Layout {
@@ -41,13 +41,13 @@ impl TyContext {
                 size: 8,
                 align: 8,
                 uninhabited: false,
-                field_layout: None,
+                fields: None,
             },
             Ty::Byte | Ty::Bool => Layout {
                 size: 1,
                 align: 1,
                 uninhabited: false,
-                field_layout: None,
+                fields: None,
             },
             Ty::Tuple(field_tys) => {
                 let align = field_tys
@@ -61,7 +61,7 @@ impl TyContext {
 
                 let mut size = 0;
                 let mut uninhabited = false;
-                let mut field_layout = FieldLayout::default();
+                let mut fields = FieldLayout::default();
 
                 for (id, ty) in sorted_field_tys {
                     let layout = self.layout_of(*ty);
@@ -69,7 +69,7 @@ impl TyContext {
                     let align = layout.align;
                     // Add padding after the previous field.
                     let padding = (align - (size % align)) % align;
-                    field_layout.offsets.insert(id, size + padding);
+                    fields.offsets.insert(id, size + padding);
                     size += padding + layout.size
                 }
 
@@ -79,14 +79,14 @@ impl TyContext {
                     size,
                     align,
                     uninhabited,
-                    field_layout: Some(field_layout),
+                    fields: Some(fields),
                 }
             }
             Ty::Func(_, _) => Layout {
                 size: PTR_SIZE * 4,
                 align: PTR_SIZE,
                 uninhabited: false,
-                field_layout: None,
+                fields: None,
             },
             Ty::Named {
                 ident,

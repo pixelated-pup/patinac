@@ -12,7 +12,11 @@ mangle.path = "../mangle"
 # External
 foldhash = "0.2.0"
 bitflags = "2.13.2"
-inkwell = { version = "0.11.0", features = ["llvm23-1"] }
+inkwell = { version = "0.11.0", features = [
+    "llvm23-1",
+    "target-aarch64",
+    "target-x86",
+], default-features = false }
 
 [lints]
 workspace = true
