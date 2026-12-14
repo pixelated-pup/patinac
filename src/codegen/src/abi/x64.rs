@@ -2,7 +2,7 @@ use irs::ty::{Param, Ty, TyId};
 
 use crate::{
     CodegenState,
-    abi::{CCallConv, FuncSig, ParamAbi, ParamAttrs, PassMode},
+    abi::{FuncSig, ParamAbi, ParamAttrs, PassMode},
 };
 
 impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
@@ -31,10 +31,11 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
             Ty::Byte | Ty::Bool => PassMode::Direct(ParamAttrs::NoUndef | ParamAttrs::ZeroExt),
             Ty::Tuple(_) | Ty::Named { .. } => {
                 let layout = self.ty_ctx.layout_of(ty);
-                // TODO: Cast to int types?
                 if layout.size == 8 {
+                    // TODO: Cast to int types?
                     PassMode::Direct(ParamAttrs::NoUndef)
                 } else if matches!(layout.size, 1 | 2 | 4) {
+                    // TODO: Cast to int types?
                     PassMode::Direct(ParamAttrs::NoUndef | ParamAttrs::ZeroExt)
                 } else {
                     PassMode::Pointer(ParamAttrs::DEFAULT_PTR_ATTRS)

@@ -1,8 +1,8 @@
-use irs::ty::{FieldId, Param, Ty, TyContext, TyId, layout::Layout};
+use irs::ty::{FieldId, Param, Ty, TyContext, TyId};
 
 use crate::{
     CodegenState,
-    abi::{CCallConv, FuncSig, ParamAbi, ParamAttrs, PassMode},
+    abi::{FuncSig, ParamAbi, ParamAttrs, PassMode},
 };
 
 impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
@@ -19,76 +19,23 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
             })
             .collect();
 
-        FuncSig {
-            params,
-            ret: self.param_abi_sysv64(ret_ty, true),
-        }
+        let ret = self.param_abi_sysv64(ret_ty, true);
+
+        FuncSig { params, ret }
     }
 
     fn param_abi_sysv64(&self, ty: TyId, ret: bool) -> ParamAbi {
-        let mut class = classify(self.ty_ctx, ty);
-
-        if !ret && let Ok(cls) = class {
-            let mut needed_int = 0;
-            let mut needed_sse = 0;
-            match cls {
-                Class::Single(CoreClass::Int) => needed_int += 1,
-                Class::Single(CoreClass::Sse) => needed_sse += 1,
-                Class::Pair([class_a, class_b]) => todo!(),
-                _ => {}
-            }
-            match (
-                self.int_regs.checked_sub(needed_int),
-                self.sse_regs.checked_sub(needed_sse),
-            ) {
-                (Some(left_int), Some(left_sse)) => {
-                    self.int_regs = left_int;
-                    self.sse_regs = left_sse;
-                }
-                _ => {
-                    // Not enough registers for this argument, so it will be
-                    // passed on the stack, but we only mark aggregates
-                    // explicitly as indirect `byval` arguments, as LLVM will
-                    // automatically put immediates on the stack itself.
-                    if arg.layout.is_aggregate() {
-                        class = Class::Memory;
-                    }
-                }
-            }
-        }
-
-        let mode = match class {
+        let mode = match classify(self.ty_ctx, ty) {
             Class::Single(CoreClass::None) => PassMode::Ignore,
-            Class::Single(_) => {
+            Class::Single(_) | Class::Pair(_) => {
                 let mut attrs = ParamAttrs::NoUndef;
-                if !ret {
-                    // The x86_64 psABI does not require extension of integer arguments (except
-                    // for bools to 8 bits). However, Clang prior to version 24 assumes extended
-                    // arguments. To be compatible with both old Clang and the psABI, extend at
-                    // the call-site, without assuming extension in the callee.
-                    attrs.insert(ParamAttrs::ZeroExt);
-                    //arg.extend_integer_width_to_without_assuming_extension(32);
-                } else if let Ty::Bool = self.ty_ctx.get_ty(ty) {
-                    // The x86_64 psABI requires bools to be zero-extended to 8 bits, with high
-                    // bits unspecified. zeroext i1 has this behavior in the LLVM X86 backend.
+                if let Ty::Bool = self.ty_ctx.get_ty(ty) {
                     attrs.insert(ParamAttrs::ZeroExt);
                 }
                 PassMode::Direct(attrs)
             }
-            Class::Pair([class_a, class_b]) => {
-                // split into sized chunks passed individually
-                // if arg.layout.is_aggregate()
-                let size = arg.layout.size;
-                arg.cast_to(cast_target(cls, size));
-                todo!()
-            }
             Class::Memory => {
                 if ret {
-                    // `sret` parameter thus one less integer register available
-                    // NOTE(eddyb) return is handled first, so no registers
-                    // should've been used yet.
-                    assert_eq!(self.int_regs, MAX_INT_REGS);
-                    self.int_regs -= 1;
                     PassMode::Pointer(ParamAttrs::DEFAULT_PTR_ATTRS)
                 } else {
                     PassMode::Stack(ParamAttrs::DEFAULT_PTR_ATTRS)
@@ -99,9 +46,6 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
         ParamAbi { ty, mode }
     }
 }
-
-const MAX_INT_REGS: usize = 6;
-const MAX_SSE_REGS: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Class {

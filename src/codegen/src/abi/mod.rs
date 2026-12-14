@@ -87,9 +87,9 @@ bitflags::bitflags! {
 
 impl ParamAttrs {
     pub const DEFAULT_PTR_ATTRS: Self = Self::NoFree
-        .union(Self::NonNull)
+        .union(Self::NoAlias)
         .union(Self::NoUndef)
-        .union(Self::Writable);
+        .union(Self::NonNull);
 
     pub fn apply<'ctx>(
         self,
