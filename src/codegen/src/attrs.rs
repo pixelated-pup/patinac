@@ -1,12 +1,25 @@
 use inkwell::{
     attributes::{Attribute, AttributeLoc},
-    values::FunctionValue,
+    values::{CallSiteValue, FunctionValue},
 };
 
-use crate::{
-    CodegenState,
-    abi::{FuncSig, ParamAttrs, PassMode},
-};
+use crate::CodegenState;
+
+pub trait AttrTarget {
+    fn add_attr(&self, loc: AttributeLoc, attr: Attribute);
+}
+
+impl<'ctx> AttrTarget for FunctionValue<'ctx> {
+    fn add_attr(&self, loc: AttributeLoc, attr: Attribute) {
+        self.add_attribute(loc, attr);
+    }
+}
+
+impl<'ctx> AttrTarget for CallSiteValue<'ctx> {
+    fn add_attr(&self, loc: AttributeLoc, attr: Attribute) {
+        self.add_attribute(loc, attr);
+    }
+}
 
 macro_rules! simple_attrs {
     ($($name:ident)+) => {
@@ -64,57 +77,6 @@ impl<'ctx> CodegenState<'_, 'ctx> {
     pub fn allockind(&self, kinds: &[AllocKind]) -> Attribute {
         let val = kinds.iter().fold(0, |acc, kind| acc | *kind as u64);
         self.ctx.create_enum_attribute(attr_id("allockind"), val)
-    }
-
-    // const CapturesNone     = 0b111;
-    // const CapturesAddress  = 0b110;
-    // const CapturesReadOnly = 0b100;
-
-    pub fn apply_attrs(&self, func: FunctionValue<'ctx>, abi: &FuncSig) {
-        let ret_layout = self.ty_ctx.layout_of(abi.ret.ty);
-        if ret_layout.uninhabited {
-            func.add_attribute(AttributeLoc::Function, self.noreturn());
-        }
-        func.add_attribute(AttributeLoc::Function, self.nounwind());
-
-        let mut i = 0;
-        let mut apply = |attrs: ParamAttrs| {
-            attrs.apply(self, func, AttributeLoc::Param(i));
-            i += 1;
-            i - 1
-        };
-
-        match abi.ret.mode {
-            PassMode::Direct(attrs) => attrs.apply(self, func, AttributeLoc::Return),
-            PassMode::Pointer(attrs) => {
-                let i = apply(attrs);
-                func.add_attribute(AttributeLoc::Param(i), self.align(ret_layout.align));
-                func.add_attribute(AttributeLoc::Param(i), self.sret(ret_layout.size));
-                func.add_attribute(AttributeLoc::Param(i), self.writeable());
-            }
-            _ => {}
-        }
-
-        for param in &abi.params {
-            match param.mode {
-                PassMode::Ignore => {}
-                PassMode::Direct(attrs) => {
-                    apply(attrs);
-                }
-                PassMode::Pointer(attrs) => {
-                    let i = apply(attrs);
-                    let layout = self.ty_ctx.layout_of(param.ty);
-                    func.add_attribute(AttributeLoc::Param(i), self.align(layout.align));
-                    func.add_attribute(AttributeLoc::Param(i), self.dead_on_return());
-                }
-                PassMode::Stack(attrs) => {
-                    let i = apply(attrs);
-                    let layout = self.ty_ctx.layout_of(param.ty);
-                    func.add_attribute(AttributeLoc::Param(i), self.align(layout.align));
-                    func.add_attribute(AttributeLoc::Param(i), self.byval(layout.size));
-                }
-            }
-        }
     }
 }
 

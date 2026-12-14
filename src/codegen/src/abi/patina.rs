@@ -3,9 +3,12 @@ use irs::ty::{Param, Ty, TyContext, TyId};
 use crate::abi::{FuncSig, ParamAbi, ParamAttrs, PassMode};
 
 impl FuncSig {
-    pub fn patina(ty_ctx: &TyContext, params: &[Param], ret_ty: TyId) -> Self {
-        // TODO: Proper patina calling convention
-        Self::sysv64(ty_ctx, params, ret_ty)
+    pub fn patina(ty_ctx: &TyContext, params: &[Param], ret_ty: TyId, needs_env: bool) -> Self {
+        // TODO: Proper patina calling convention.
+        Self {
+            needs_env,
+            ..Self::sysv64(ty_ctx, params, ret_ty)
+        }
     }
 }
 

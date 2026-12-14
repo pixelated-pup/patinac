@@ -16,19 +16,19 @@ use irs::{
     ty::{DefId, Ty, TyId},
 };
 
-use crate::{CodegenState, abi::PassMode};
+use crate::{CodegenState, abi::PassMode, func::FuncContext};
 
-impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
-    fn place_ty(&self, func: &'ext Func, place: &Place) -> TyId {
+impl<'st, 'ext, 'ctx> FuncContext<'st, 'ext, 'ctx> {
+    fn place_ty(&self, place: &Place) -> TyId {
         match place.accesses.last() {
             Some(access) => access.ty,
-            None => func.local(place.base).ty,
+            None => self.mir_func.local(place.base).ty,
         }
     }
 
-    fn value_ty(&self, func: &'ext Func, value: &Value) -> TyId {
+    fn value_ty(&self, value: &Value) -> TyId {
         match value {
-            Value::Read(place) => self.place_ty(func, place),
+            Value::Read(place) => self.place_ty(place),
             Value::Lit(lit_value) => match lit_value {
                 LitValue::Int(_) => self.ty_ctx.int(),
                 LitValue::UInt(_) => self.ty_ctx.uint(),
@@ -113,50 +113,50 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
         }
     }
 
-    pub(crate) fn emit_stmt(&mut self, func: &'ext Func, stmt: &Stmt) {
+    pub(crate) fn emit_stmt(&mut self, stmt: &Stmt) {
         match stmt {
             Stmt::Assign { place, expr } => {
-                let ty = self.place_ty(func, place);
-                let place = self.emit_place(func, place);
-                self.emit_expr(func, ty, place, expr);
+                let ty = self.place_ty(place);
+                let place = self.emit_place(place);
+                self.emit_expr(ty, place, expr);
             }
             Stmt::Drop(place) => {
-                let ty = self.place_ty(func, place);
-                let place = self.emit_place(func, place);
+                let ty = self.place_ty(place);
+                let place = self.emit_place(place);
                 self.build_drop(ty, place);
             }
-            Stmt::Print(value) => self.emit_print(func, value),
+            Stmt::Print(value) => self.emit_print(value),
         }
     }
 
-    fn emit_expr(&mut self, func: &'ext Func, ty: TyId, dst: PointerValue<'ctx>, expr: &Expr) {
+    fn emit_expr(&mut self, ty: TyId, dst: PointerValue<'ctx>, expr: &Expr) {
         match expr {
             Expr::Val(value) => {
-                let value = self.emit_value(func, value);
+                let value = self.emit_value(value);
                 self.build_store(ty, dst, value);
             }
             Expr::Copy(place) => {
-                let place = self.emit_place(func, place);
+                let place = self.emit_place(place);
                 self.build_copy(ty, place, dst);
             }
             Expr::Infix(op, lhs, rhs) => {
-                let value = self.emit_infix(func, *op, lhs, rhs);
+                let value = self.emit_infix(*op, lhs, rhs);
                 self.build_store(ty, dst, value);
             }
             Expr::Prefix(op, arg) => {
-                let value = self.emit_prefix(func, *op, arg);
+                let value = self.emit_prefix(*op, arg);
                 self.build_store(ty, dst, value);
             }
-            Expr::Call { callee, args } => self.emit_call(func, dst, callee, args, ty),
-            Expr::Closure { body, env } => self.emit_closure(func, dst, *body, env),
+            Expr::Call { callee, args } => self.emit_call(dst, callee, args, ty),
+            Expr::Closure { body, env } => self.emit_closure(dst, *body, env),
         }
     }
 
-    fn emit_value(&mut self, func: &'ext Func, value: &Value) -> BasicValueEnum<'ctx> {
+    fn emit_value(&mut self, value: &Value) -> BasicValueEnum<'ctx> {
         match value {
             Value::Read(place) => {
-                let ty = self.place_ty(func, place);
-                let place = self.emit_place(func, place);
+                let ty = self.place_ty(place);
+                let place = self.emit_place(place);
                 self.build_read(ty, place)
             }
             Value::Lit(lit) => self.emit_lit(lit),
@@ -168,8 +168,8 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
         }
     }
 
-    fn emit_print(&mut self, func: &'ext Func, value: &Value) {
-        let ty = self.value_ty(func, value);
+    fn emit_print(&mut self, value: &Value) {
+        let ty = self.value_ty(value);
         let format = match self.ty_ctx.ty(ty) {
             Ty::Int => "%lld\n",
             Ty::UInt => "%llu\n",
@@ -188,14 +188,14 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
         self.build_call(self.printf(), &[format.into(), value.into()]);
     }
 
-    fn emit_place(&mut self, func: &'ext Func, place: &Place) -> PointerValue<'ctx> {
+    fn emit_place(&mut self, place: &Place) -> PointerValue<'ctx> {
         let ty = self.place_ty(func, place);
         if self.ty_ctx.is_zst(ty) {
             return self.const_ptr_dangling(ty);
         }
 
         let mut base = self.locals[place.base];
-        let mut ty = func.local(place.base).ty;
+        let mut ty = self.mir_func.local(place.base).ty;
 
         for access in &place.accesses {
             base = self.build_field(ty, base, access.id);
@@ -215,60 +215,30 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
         }
     }
 
-    fn numeric_op<
-        const N: usize,
-        FRes: BasicValue<'ctx>,
-        IRes: BasicValue<'ctx>,
-        FOp: FnOnce([FloatValue<'ctx>; N]) -> Result<FRes, BuilderError>,
-        IOp: FnOnce([IntValue<'ctx>; N], bool) -> Result<IRes, BuilderError>,
-    >(
-        &self,
-        ty: TyId,
-        values: [BasicValueEnum<'ctx>; N],
-        float_op: FOp,
-        int_op: IOp,
-    ) -> BasicValueEnum<'ctx> {
-        if ty == self.ty_ctx.float() {
-            float_op(values.map(|v| v.into_float_value()))
-                .unwrap()
-                .as_basic_value_enum()
-        } else {
-            int_op(values.map(|v| v.into_int_value()), ty == self.ty_ctx.int())
-                .unwrap()
-                .as_basic_value_enum()
-        }
-    }
-
-    fn emit_infix(
-        &mut self,
-        func: &'ext Func,
-        op: InfixOp,
-        lhs: &Value,
-        rhs: &Value,
-    ) -> BasicValueEnum<'ctx> {
-        let ty = self.value_ty(func, lhs);
-        let lhs = self.emit_value(func, lhs);
-        let rhs = self.emit_value(func, rhs);
+    fn emit_infix(&mut self, op: InfixOp, lhs: &Value, rhs: &Value) -> BasicValueEnum<'ctx> {
+        let ty = self.value_ty(lhs);
+        let lhs = self.emit_value(lhs);
+        let rhs = self.emit_value(rhs);
         match op {
-            InfixOp::Add => self.numeric_op(
+            InfixOp::Add => self.build_numeric_op(
                 ty,
                 [lhs, rhs],
                 |[lhs, rhs]| self.builder.build_float_add(lhs, rhs, ""),
                 |[lhs, rhs], _| self.builder.build_int_add(lhs, rhs, ""),
             ),
-            InfixOp::Sub => self.numeric_op(
+            InfixOp::Sub => self.build_numeric_op(
                 ty,
                 [lhs, rhs],
                 |[lhs, rhs]| self.builder.build_float_sub(lhs, rhs, ""),
                 |[lhs, rhs], _| self.builder.build_int_sub(lhs, rhs, ""),
             ),
-            InfixOp::Mul => self.numeric_op(
+            InfixOp::Mul => self.build_numeric_op(
                 ty,
                 [lhs, rhs],
                 |[lhs, rhs]| self.builder.build_float_mul(lhs, rhs, ""),
                 |[lhs, rhs], _| self.builder.build_int_mul(lhs, rhs, ""),
             ),
-            InfixOp::Div => self.numeric_op(
+            InfixOp::Div => self.build_numeric_op(
                 ty,
                 [lhs, rhs],
                 |[lhs, rhs]| self.builder.build_float_div(lhs, rhs, ""),
@@ -289,7 +259,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
                 }
                 .as_basic_value_enum()
             }
-            InfixOp::Gt => self.numeric_op(
+            InfixOp::Gt => self.build_numeric_op(
                 ty,
                 [lhs, rhs],
                 |[lhs, rhs]| {
@@ -302,7 +272,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
                     self.builder.build_int_compare(op, lhs, rhs, "")
                 },
             ),
-            InfixOp::Lt => self.numeric_op(
+            InfixOp::Lt => self.build_numeric_op(
                 ty,
                 [lhs, rhs],
                 |[lhs, rhs]| {
@@ -315,7 +285,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
                     self.builder.build_int_compare(op, lhs, rhs, "")
                 },
             ),
-            InfixOp::Geq => self.numeric_op(
+            InfixOp::Geq => self.build_numeric_op(
                 ty,
                 [lhs, rhs],
                 |[lhs, rhs]| {
@@ -328,7 +298,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
                     self.builder.build_int_compare(op, lhs, rhs, "")
                 },
             ),
-            InfixOp::Leq => self.numeric_op(
+            InfixOp::Leq => self.build_numeric_op(
                 ty,
                 [lhs, rhs],
                 |[lhs, rhs]| {
@@ -344,16 +314,16 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
         }
     }
 
-    fn emit_prefix(&mut self, func: &'ext Func, op: PrefixOp, arg: &Value) -> BasicValueEnum<'ctx> {
-        let ty = self.value_ty(func, arg);
-        let arg = self.emit_value(func, arg);
+    fn emit_prefix(&mut self, op: PrefixOp, arg: &Value) -> BasicValueEnum<'ctx> {
+        let ty = self.value_ty(arg);
+        let arg = self.emit_value(arg);
         match op {
             PrefixOp::Not => self
                 .builder
                 .build_not(arg.into_int_value(), "")
                 .unwrap()
                 .as_basic_value_enum(),
-            PrefixOp::Neg => self.numeric_op(
+            PrefixOp::Neg => self.build_numeric_op(
                 ty,
                 [arg],
                 |[arg]| self.builder.build_float_neg(arg, ""),
@@ -439,6 +409,8 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
         body: DefId,
         env: &Value,
     ) {
+        todo!("Update for new layout");
+
         // Allocate the environment.
         let env_ty = self.value_ty(func, env);
         let env_ptr = self.build_malloc(env_ty);
@@ -460,7 +432,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
         // Build the closure in the destination
         let store = |idx: u32, val| {
             let ptr = self.build_gep(dst, idx * 8);
-            self.builder.build_store(ptr, val).unwrap();
+            self.state.builder.build_store(ptr, val).unwrap();
         };
         store(0, self.funcs[body].as_global_value().as_pointer_value());
         store(1, env_ptr);

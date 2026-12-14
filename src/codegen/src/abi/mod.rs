@@ -4,14 +4,13 @@ mod sysv64;
 mod x64;
 
 use inkwell::{
-    attributes::{Attribute, AttributeLoc},
+    attributes::AttributeLoc,
     types::{BasicMetadataTypeEnum, BasicType, BasicTypeEnum, FunctionType},
-    values::FunctionValue,
 };
 
 use irs::ty::{Param, Ty, TyContext, TyId};
 
-use crate::{CodegenState, config::Target};
+use crate::{CodegenState, attrs::AttrTarget, config::Target};
 
 /// The signature of a function with full ABI information.
 #[derive(Debug)]
@@ -20,6 +19,8 @@ pub struct FuncSig {
     pub params: Vec<ParamAbi>,
     /// The function's return type.
     pub ret: ParamAbi,
+    /// Whether this function must accept a closure environment.
+    pub needs_env: bool,
 }
 
 impl FuncSig {
@@ -36,14 +37,10 @@ impl FuncSig {
         }
     }
 
-    pub fn llvm_ty<'ctx>(
-        &self,
-        state: &CodegenState<'_, 'ctx>,
-        with_env: bool,
-    ) -> FunctionType<'ctx> {
+    pub fn llvm_ty<'ctx>(&self, state: &CodegenState<'_, 'ctx>) -> FunctionType<'ctx> {
         let indirect_ret = matches!(self.ret.mode, PassMode::Pointer(_));
 
-        let param_count = self.params.len() + indirect_ret as usize + with_env as usize;
+        let param_count = self.params.len() + indirect_ret as usize + self.needs_env as usize;
         let mut param_tys = Vec::with_capacity(param_count);
 
         if indirect_ret {
@@ -56,7 +53,7 @@ impl FuncSig {
             .filter_map(|param| param.llvm_ty(state).map(BasicMetadataTypeEnum::from));
         param_tys.extend(param_ty_iter);
 
-        if with_env {
+        if self.needs_env {
             param_tys.push(state.ty_ptr().into());
         }
 
@@ -65,26 +62,79 @@ impl FuncSig {
             None => state.ty_void().fn_type(&param_tys, false),
         }
     }
+
+    pub fn apply_attrs<'ctx>(&self, state: &CodegenState<'_, 'ctx>, target: &impl AttrTarget) {
+        let ret_layout = state.ty_ctx.layout_of(self.ret.ty);
+        if ret_layout.uninhabited {
+            target.add_attr(AttributeLoc::Function, state.noreturn());
+        }
+        target.add_attr(AttributeLoc::Function, state.nounwind());
+
+        let mut i = 0;
+        let mut apply = |attrs: ParamAttrs| {
+            attrs.apply(state, target, AttributeLoc::Param(i));
+            i += 1;
+            i - 1
+        };
+
+        match self.ret.mode {
+            PassMode::Direct(attrs) => attrs.apply(state, target, AttributeLoc::Return),
+            PassMode::Pointer(attrs) => {
+                let i = apply(attrs);
+                target.add_attr(AttributeLoc::Param(i), state.align(ret_layout.align));
+                target.add_attr(AttributeLoc::Param(i), state.sret(ret_layout.size));
+                target.add_attr(AttributeLoc::Param(i), state.writeable());
+            }
+            _ => {}
+        }
+
+        for param in &self.params {
+            match param.mode {
+                PassMode::Ignore => {}
+                PassMode::Direct(attrs) | PassMode::Cast(_, attrs) => {
+                    apply(attrs);
+                }
+                PassMode::Pointer(attrs) => {
+                    let i = apply(attrs);
+                    let layout = state.ty_ctx.layout_of(param.ty);
+                    target.add_attr(AttributeLoc::Param(i), state.align(layout.align));
+                }
+                PassMode::Stack(attrs) => {
+                    let i = apply(attrs);
+                    let layout = state.ty_ctx.layout_of(param.ty);
+                    target.add_attr(AttributeLoc::Param(i), state.align(layout.align));
+                    target.add_attr(AttributeLoc::Param(i), state.byval(layout.size));
+                }
+            }
+        }
+    }
 }
 
 /// ABI information for a single parameter or return type.
 #[derive(PartialEq, Eq, Debug, Clone, Copy)]
-pub struct ParamAbi {
+struct ParamAbi {
     /// It's Patina type. Primarily used for getting it's layout.
-    pub ty: TyId,
+    ty: TyId,
     /// How it should be passed/returned.
-    pub mode: PassMode,
+    mode: PassMode,
 }
 
 impl ParamAbi {
     fn llvm_ty<'ctx>(self, state: &CodegenState<'_, 'ctx>) -> Option<BasicTypeEnum<'ctx>> {
         match self.mode {
             PassMode::Ignore => None,
-            PassMode::Direct(_) => Some(state.lower_ty(param.ty).into()),
+            PassMode::Direct(_) => match state.ty_ctx.ty(self.ty) {
+                Ty::Int | Ty::UInt => Some(state.ty_i64().into()),
+                Ty::Byte | Ty::Bool => Some(state.ty_i8().into()),
+                Ty::Float => Some(state.ty_double().into()),
+                Ty::Tuple(_) | Ty::Func(_, _) | Ty::Named { .. } => {
+                    panic!("only scalar types can be passed directly")
+                }
+                Ty::Var(_) | Ty::IntVar(_) => panic!("type variable in codegen"),
+            },
+            PassMode::Cast(cast, _) => Some(cast.llvm_ty(state)),
             PassMode::Pointer(_) | PassMode::Stack(_) => Some(state.ty_ptr().into()),
         }
-
-        todo!()
     }
 }
 
@@ -93,45 +143,128 @@ impl ParamAbi {
 pub enum PassMode {
     /// Don't pass it. Used for ZSTs with the Patina ABI.
     Ignore,
-    /// In register.
+    /// In register. Only valid for scalar types.
     Direct(ParamAttrs),
+    /// In register after performing a cast.
+    Cast(Cast, ParamAttrs),
     /// Indirectly via a pointer.
     Pointer(ParamAttrs),
     /// Indirectly via a stack offset. Invalid for return types.
     Stack(ParamAttrs),
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+enum Cast {
+    Pair {
+        reg_a: RegKind,
+        reg_b: RegKind,
+    },
+    Array {
+        reg: RegKind,
+        count: u32,
+        is_consecutive: bool,
+    },
+}
+
+impl Cast {
+    fn pair(reg_a: RegKind, reg_b: RegKind) -> Cast {
+        Self::Pair { reg_a, reg_b }
+    }
+
+    fn single(reg: RegKind) -> Self {
+        Self::Array {
+            reg,
+            count: 1,
+            is_consecutive: false,
+        }
+    }
+
+    fn array(reg: RegKind, count: u32) -> Self {
+        Self::Array {
+            reg,
+            count,
+            is_consecutive: false,
+        }
+    }
+
+    fn consecutive(reg: RegKind, count: u32) -> Self {
+        Self::Array {
+            reg,
+            count,
+            is_consecutive: true,
+        }
+    }
+
+    fn llvm_ty<'ctx>(self, state: &CodegenState<'_, 'ctx>) -> BasicTypeEnum<'ctx> {
+        match self {
+            Self::Pair { reg_a, reg_b, .. } => {
+                let ty_a = reg_a.llvm_ty(state);
+                let ty_b = reg_b.llvm_ty(state);
+                state.ctx.struct_type(&[ty_a, ty_b], false).into()
+            }
+            Self::Array {
+                reg,
+                count,
+                is_consecutive,
+                ..
+            } => {
+                let reg_ty = reg.llvm_ty(state);
+                if count == 1 && !is_consecutive {
+                    reg_ty
+                } else {
+                    reg_ty.array_type(count).into()
+                }
+            }
+        }
+    }
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+pub enum RegKind {
+    Int,
+    Float,
+}
+
+impl RegKind {
+    fn llvm_ty<'ctx>(&self, state: &CodegenState<'_, 'ctx>) -> BasicTypeEnum<'ctx> {
+        match self {
+            Self::Int => state.ty_i64().into(),
+            Self::Float => state.ty_double().into(),
+        }
+    }
+}
+
 bitflags::bitflags! {
     /// LLVM attributes that may be used on parameters or return types.
     #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
-    pub struct ParamAttrs: u16 {
+    struct ParamAttrs: u16 {
         const CapturesNone     = 0b111;
         const CapturesAddress  = 0b110;
         const CapturesReadOnly = 0b100;
-        const NoFree   = 1 << 9;
-        const NoAlias  = 1 << 3;
-        const NoUndef  = 1 << 7;
-        const NonNull  = 1 << 4;
-        const ReadOnly = 1 << 5;
-        // const InReg    = 1 << 6; ?
+        const NoFree   = 1 << 3;
+        const NoAlias  = 1 << 4;
+        const NoUndef  = 1 << 5;
+        const NonNull  = 1 << 6;
+        const ReadOnly = 1 << 7;
         const Writable = 1 << 8;
-        const ZeroExt  = 1 << 10;
+        const ZeroExt  = 1 << 9;
+        // const InReg    = 1 << 10; ?
     }
 }
 
 impl ParamAttrs {
-    pub const IMMUT_PTR_ATTRS: Self = Self::NoFree
+    const IMMUT_PTR_ATTRS: Self = Self::NoFree
         .union(Self::NoAlias)
         .union(Self::NoUndef)
         .union(Self::NonNull)
         .union(Self::ReadOnly);
-    pub const MUT_PTR_ATTRS: Self = Self::NoFree
+    const MUT_PTR_ATTRS: Self = Self::NoFree
         .union(Self::NoAlias)
         .union(Self::NoUndef)
         .union(Self::NonNull)
         .union(Self::Writable);
 
-    pub fn ptr_attrs(is_mut: bool) -> Self {
+    fn ptr_attrs(is_mut: bool) -> Self {
         if is_mut {
             Self::MUT_PTR_ATTRS
         } else {
@@ -139,10 +272,10 @@ impl ParamAttrs {
         }
     }
 
-    pub fn apply<'ctx>(
+    fn apply<'ctx>(
         self,
         state: &CodegenState<'_, 'ctx>,
-        func: FunctionValue<'ctx>,
+        target: &impl AttrTarget,
         loc: AttributeLoc,
     ) {
         // let deref = this.pointee_size.bytes();
@@ -169,54 +302,7 @@ impl ParamAttrs {
                 Self::ZeroExt => state.zeroext(),
                 _ => continue,
             };
-            func.add_attribute(loc, attr);
-        }
-    }
-}
-
-impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
-    // pub(crate) fn func_sig_closure(&mut self, params: &[Param], ret_ty: TyId) -> FuncSig {
-    //     let mut base_sig = self.func_sig(params, ret_ty);
-    //     base_sig.params.push(ParamAbi { ty: (), mode: () });
-    // }
-
-    pub fn func_sig_c(&self, params: &[Param], ret_ty: TyId) -> FuncSig {
-        match self.target {
-            Target::X86_64WindowsMSVC | Target::X86_64WindowsGNU => {
-                FuncSig::x64(self.ty_ctx, params, ret_ty)
-            }
-            Target::X86_64LinuxGNU => FuncSig::sysv64(self.ty_ctx, params, ret_ty),
-            Target::Arm64WindowsMSVC | Target::Arm64Linux => {
-                FuncSig::arm64(self.ty_ctx, params, ret_ty, false)
-            }
-            Target::Arm64Mac => FuncSig::arm64(self.ty_ctx, params, ret_ty, true),
-        }
-    }
-}
-
-/// The different C calling conventions used across targets.
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub enum CCallConv {
-    //Patina,
-    /// https://gitlab.com/x86-psABIs/x86-64-ABI
-    SysV64,
-    /// https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention
-    X64,
-    /// https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst
-    /// MacOS specifics: https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms
-    /// Windows specifics: https://learn.microsoft.com/en-us/cpp/build/arm64-windows-abi-conventions
-    ARM64,
-}
-
-impl Target {
-    /// Returns the C calling convention used on this target.
-    pub const fn c_call_conv(self) -> CCallConv {
-        match self {
-            Self::X86_64WindowsMSVC | Self::X86_64WindowsGNU => CCallConv::X64,
-            Self::Arm64WindowsMSVC => CCallConv::ARM64,
-            Self::X86_64LinuxGNU => CCallConv::SysV64,
-            Self::Arm64Linux => CCallConv::ARM64, // verify
-            Self::Arm64Mac => CCallConv::ARM64,   // verify
+            target.add_attr(loc, attr);
         }
     }
 }

@@ -1,8 +1,11 @@
 use irs::ty::{Param, Ty, TyContext, TyId};
 
-use crate::abi::{FuncSig, ParamAbi, ParamAttrs, PassMode};
+use crate::abi::{Cast, FuncSig, ParamAbi, ParamAttrs, PassMode, RegKind};
 
 impl FuncSig {
+    /// https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst
+    /// MacOS specifics: https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms
+    /// Windows specifics: https://learn.microsoft.com/en-us/cpp/build/arm64-windows-abi-conventions
     pub fn arm64(ty_ctx: &TyContext, params: &[Param], ret_ty: TyId, is_macos: bool) -> Self {
         let params = params
             .iter()
@@ -19,13 +22,13 @@ impl FuncSig {
         FuncSig {
             params,
             ret: param_abi(ty_ctx, ret_ty, is_macos, true),
+            needs_env: false,
         }
     }
 }
 
 fn param_abi(ty_ctx: &TyContext, ty: TyId, is_macos: bool, is_ret: bool) -> ParamAbi {
     let mode = match ty_ctx.ty(ty) {
-        // should be passed as `i64` or `double` depending on type
         Ty::Int | Ty::UInt | Ty::Float => PassMode::Direct(ParamAttrs::NoUndef),
         Ty::Byte | Ty::Bool => {
             let mut attrs = ParamAttrs::NoUndef;
@@ -33,29 +36,27 @@ fn param_abi(ty_ctx: &TyContext, ty: TyId, is_macos: bool, is_ret: bool) -> Para
                 // https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms#Pass-arguments-to-functions-correctly
                 attrs.insert(ParamAttrs::ZeroExt);
             }
-            // should be passed as `i8`
             PassMode::Direct(attrs)
         }
         Ty::Tuple(field_tys) => {
             let layout = ty_ctx.layout_of(ty);
 
             if layout.is_zst() {
-                // should be passed as no
                 PassMode::Ignore
             } else if field_tys.len() <= 4 && field_tys.values().all(|ty| *ty == ty_ctx.float()) {
                 // HFA
-                // should be passed as `[N x double]` where `N` is the number of fields
+                // arg.cast_to(Uniform::consecutive(Reg::f64(), size));
                 PassMode::Direct(ParamAttrs::NoUndef)
             } else if layout.size > 16 {
-                // should be passed as `ptr`
                 PassMode::Pointer(ParamAttrs::ptr_attrs(is_ret))
             } else {
-                // should be passed as `i64` or `[2 x i64]` depending on size
-                PassMode::Direct(ParamAttrs::NoUndef)
+                PassMode::Cast(
+                    Cast::array(RegKind::Int, layout.size / 8),
+                    ParamAttrs::empty(),
+                )
             }
         }
-        // should be passed as `ptr`
-        Ty::Func(_, _) => PassMode::Pointer(ParamAttrs::ptr_attrs(is_ret)),
+        Ty::Func(_, _) => PassMode::Cast(Cast::array(RegKind::Int, 2), ParamAttrs::empty()),
         Ty::Named { fields, .. } => {
             let layout = ty_ctx.layout_of(ty);
 
@@ -120,18 +121,20 @@ fn param_abi(ty_ctx: &TyContext, ty: TyId, is_macos: bool, is_ret: bool) -> Para
             //     }
 
             if layout.is_zst() {
-                // should be passed as no
                 PassMode::Ignore
             } else if fields.len() <= 4 && fields.values().all(|f| f.ty == ty_ctx.float()) {
                 // HFA
-                // should be passed as `[N x double]` where `N` is the number of fields
-                PassMode::Direct(ParamAttrs::NoUndef)
+                PassMode::Cast(
+                    Cast::consecutive(RegKind::Float, layout.size / 8),
+                    ParamAttrs::empty(),
+                )
             } else if layout.size > 16 {
-                // should be passed as `ptr`
                 PassMode::Pointer(ParamAttrs::ptr_attrs(is_ret))
             } else {
-                // should be passed as `i64` or `[2 x i64]` depending on size
-                PassMode::Direct(ParamAttrs::NoUndef)
+                PassMode::Cast(
+                    Cast::array(RegKind::Int, layout.size / 8),
+                    ParamAttrs::empty(),
+                )
             }
         }
         Ty::Var(_) | Ty::IntVar(_) => panic!("ICE: Type variable in codegen"),

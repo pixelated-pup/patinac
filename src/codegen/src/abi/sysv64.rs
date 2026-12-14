@@ -1,6 +1,6 @@
 use irs::ty::{FieldId, Param, Ty, TyContext, TyId};
 
-use crate::abi::{FuncSig, ParamAbi, ParamAttrs, PassMode};
+use crate::abi::{Cast, FuncSig, ParamAbi, ParamAttrs, PassMode, RegKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Class {
@@ -17,6 +17,7 @@ enum CoreClass {
 }
 
 impl FuncSig {
+    /// https://gitlab.com/x86-psABIs/x86-64-ABI
     pub fn sysv64(ty_ctx: &TyContext, params: &[Param], ret_ty: TyId) -> Self {
         let params = params
             .iter()
@@ -32,28 +33,33 @@ impl FuncSig {
 
         let ret = param_abi(ty_ctx, ret_ty, true);
 
-        FuncSig { params, ret }
+        FuncSig {
+            params,
+            ret,
+            needs_env: false,
+        }
     }
 }
 
 fn param_abi(ty_ctx: &TyContext, ty: TyId, is_ret: bool) -> ParamAbi {
     let mode = match classify(ty_ctx, ty) {
-        // should be passed as no
         Class::Single(CoreClass::None) => PassMode::Ignore,
-        Class::Single(_) | Class::Pair(_) => {
+        Class::Single(_) => {
             let mut attrs = ParamAttrs::NoUndef;
             if ty == ty_ctx.bool() {
                 attrs.insert(ParamAttrs::ZeroExt);
             }
-            // should be passed in 1 reg as i8, i64, or double if single, and 2 regs as mix of i64s and doubles if pair
             PassMode::Direct(attrs)
+        }
+        Class::Pair([class_a, class_b]) => {
+            let reg_a = reg_component(class_a).unwrap();
+            let reg_b = reg_component(class_b).unwrap();
+            PassMode::Cast(Cast::pair(reg_a, reg_b), ParamAttrs::empty())
         }
         Class::Memory => {
             if is_ret {
-                // should be passed as `ptr`
                 PassMode::Pointer(ParamAttrs::MUT_PTR_ATTRS)
             } else {
-                // should be passed as `byval ptr`
                 PassMode::Stack(ParamAttrs::IMMUT_PTR_ATTRS)
             }
         }
@@ -69,7 +75,7 @@ fn classify(ty_ctx: &TyContext, ty: TyId) -> Class {
         Ty::Tuple(field_tys) => {
             classify_aggregate(ty_ctx, ty, field_tys.iter().map(|(id, ty)| (id, *ty)))
         }
-        Ty::Func(_, _) => todo!(),
+        Ty::Func(_, _) => Class::Pair([CoreClass::Int, CoreClass::Int]),
         Ty::Named { fields, .. } => {
             classify_aggregate(ty_ctx, ty, fields.iter().map(|(id, field)| (id, field.ty)))
         }
@@ -140,5 +146,13 @@ fn merge_classes(class_a: Class, class_b: Class) -> Class {
             Class::Single(CoreClass::Int)
         }
         _ => Class::Single(CoreClass::Sse),
+    }
+}
+
+fn reg_component(class: CoreClass) -> Option<RegKind> {
+    match class {
+        CoreClass::Int => Some(RegKind::Int),
+        CoreClass::Sse => Some(RegKind::Float),
+        CoreClass::None => None,
     }
 }
