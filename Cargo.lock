@@ -567,6 +567,7 @@ name = "parse"
 version = "0.1.0"
 dependencies = [
  "derive_more",
+ "ds",
  "errors",
  "ident",
  "irs",

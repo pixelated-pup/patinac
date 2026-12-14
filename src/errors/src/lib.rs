@@ -1,11 +1,11 @@
 //! Error-handling utilities.
 
 use std::{
-    cell::Cell,
     error::Error,
     fmt::{self, Display, Formatter},
     range::Range,
     result,
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use irs::ModuleId;
@@ -102,7 +102,7 @@ pub type HandlerCallback<'cb> = &'cb (dyn Fn(Report, Range<u32>, ModuleId) + Sen
 /// This type internally tracks if any errors have been reported, which can be accessed using [`Self::checked()`].
 pub struct ErrorHandler<'cb> {
     f: HandlerCallback<'cb>,
-    has_err: Cell<bool>,
+    has_err: AtomicBool,
 }
 
 impl<'callback> ErrorHandler<'callback> {
@@ -110,14 +110,17 @@ impl<'callback> ErrorHandler<'callback> {
     pub const fn new(f: HandlerCallback<'callback>) -> Self {
         Self {
             f,
-            has_err: Cell::new(false),
+            has_err: AtomicBool::new(false),
         }
     }
 
-    /// Constructs an error handler for use in tests, providing simple debug output of errors.
+    /// Returns a shared static error handler for use in tests, providing simple debug-style output of errors.
     #[expect(clippy::use_debug, reason = "debug output is desirable for tests")]
-    pub const fn test() -> Self {
-        Self::new(&|report, span, module| eprintln!("{report:?} (mod: {module:?}, span: {span:?})"))
+    pub const fn test() -> &'static Self {
+        static TEST: ErrorHandler = ErrorHandler::new(&|report, span, module| {
+            eprintln!("{report:?} (mod: {module:?}, span: {span:?})")
+        });
+        &TEST
     }
 
     /// Reports the provided diagnostic and produces a [`HandledError`] for the caller to use.
@@ -130,7 +133,8 @@ impl<'callback> ErrorHandler<'callback> {
     ) -> HandledError {
         let report = diagnostic.report(ctx);
         if report.kind == ReportKind::Error {
-            self.has_err.set(true);
+            // TODO: Is relaxed okay?
+            self.has_err.store(true, Ordering::Release);
         }
         (self.f)(report, span.into(), module);
         HandledError
@@ -149,12 +153,15 @@ impl<'callback> ErrorHandler<'callback> {
         self.report_ctx(diagnostic, (), span, module)
     }
 
+    /// TODO: Remove, rework all error handling to propagate `HandledError` correctly.
     /// Returns the provided value wrapped in [`Ok`], or a [`HandledError`] if this handler has reported any errors.
     ///
     /// # Errors
     /// [`HandledError`] if this handler has reported any errors.
+    #[deprecated]
     pub fn checked<T>(&self, val: T) -> Result<T> {
-        if self.has_err.get() {
+        // TODO: Is relaxed okay?
+        if self.has_err.load(Ordering::Acquire) {
             Err(HandledError)
         } else {
             Ok(val)
