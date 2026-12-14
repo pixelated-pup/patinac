@@ -3,6 +3,7 @@
 //! This is a semantic representation of a type used by the HIR and MIR,
 //! as opposed to the syntactic types used by the AST.
 
+/// Type layout information.
 pub mod layout;
 
 use std::{
@@ -15,15 +16,21 @@ use foldhash::fast::RandomState as FoldRandomState;
 use itertools::Itertools as _;
 use ordermap::OrderMap;
 
-use ds::{arena::Arena, new_id_type, unif_table::UnifTable};
+use ds::{
+    arena::{Arena, SideArena},
+    new_id_type,
+    unif_table::UnifTable,
+};
 use ident::Ident;
 
 use crate::{ModuleId, hir::VarId};
+use layout::Layout;
 
 /// Interns and unifies types.
 pub struct TyContext {
     store: OrderMap<Ty, TyId, FoldRandomState>,
     unif_table: RefCell<UnifTable<TyId>>,
+    layouts: RefCell<SideArena<TyId, Layout>>,
     defs: Arena<DefId, DefInfo>,
     main: Option<DefId>,
     int: TyId,
@@ -60,6 +67,7 @@ impl TyContext {
         Self {
             store,
             unif_table: RefCell::new(unif_table),
+            layouts: RefCell::default(),
             defs: Arena::new(),
             main: None,
             int,
@@ -128,7 +136,7 @@ impl TyContext {
     }
 
     /// Returns the type corresponding to the given ID.
-    pub fn get_ty(&self, id: TyId) -> &Ty {
+    pub fn ty(&self, id: TyId) -> &Ty {
         let id = self.unif_table.borrow_mut().find(id);
         self.store
             .get_index(id.0.index())
@@ -138,6 +146,8 @@ impl TyContext {
 
     /// Unifies the types represented by the provided ids.
     /// Does not perform any validation, ensure the types are semantically equivalent before calling this method.
+    ///
+    /// Should not be called after typechecking.
     pub fn unify(&self, a: TyId, b: TyId) {
         self.unif_table.borrow_mut().unify(a, b);
     }
@@ -177,9 +187,11 @@ impl Default for TyContext {
 }
 
 new_id_type! {
+    /// An ID representing a top-level definition. Information about the definition can be acquired through [`TyContext::def`].
     pub struct DefId;
 }
 
+/// Information about a top-level definition.
 #[derive(Debug)]
 pub struct DefInfo {
     /// The name of the definition.
@@ -207,7 +219,7 @@ pub enum Parent {
 }
 
 new_id_type! {
-    /// An ID representing an interned type. Information about the type can be acquired through [`TyContext::get_ty`].
+    /// An ID representing an interned type. Information about the type can be acquired through [`TyContext::ty`].
     pub struct TyId;
 }
 
@@ -293,7 +305,7 @@ pub struct TyDisplay<'ctx>(TyId, &'ctx TyContext);
 impl Display for TyDisplay<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let &TyDisplay(id, ctx) = self;
-        match ctx.get_ty(id) {
+        match ctx.ty(id) {
             Ty::Int => "Int".fmt(f),
             Ty::UInt => "UInt".fmt(f),
             Ty::Byte => "Byte".fmt(f),

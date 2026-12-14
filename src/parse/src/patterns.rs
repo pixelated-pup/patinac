@@ -3,7 +3,7 @@ use irs::ast::{Pat, PatKind};
 
 use crate::{Parser, Result, TokKind};
 
-impl Parser<'_> {
+impl Parser<'_, '_> {
     pub(crate) fn pattern(&mut self) -> Result<Pat> {
         match self.peek()?.kind {
             TokKind::Minus

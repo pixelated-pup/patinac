@@ -14,17 +14,17 @@ use irs::{
 
 use crate::error::ErrorKind;
 
-struct TypeChecker<'hir, 'ty_ctx, 'handler> {
+struct TypeChecker<'hir, 'ty_ctx, 'hdl> {
     hir: &'hir Hir,
     ty_ctx: &'ty_ctx mut TyContext,
-    handler: ErrorHandler<'handler>,
+    handler: &'hdl ErrorHandler<'hdl>,
 }
 
 /// Runs typechecking on the provided [`Hir`], reporting errors through the provided [`ErrorHandler`].
 ///
 /// # Errors
 /// Returns an error if any types don't match or can't be inferred.
-pub fn type_hir(hir: &Hir, ty_ctx: &mut TyContext, handler: ErrorHandler<'_>) -> Result<()> {
+pub fn type_hir(hir: &Hir, ty_ctx: &mut TyContext, handler: &ErrorHandler<'_>) -> Result<()> {
     TypeChecker {
         hir,
         ty_ctx,
@@ -66,7 +66,7 @@ impl TypeChecker<'_, '_, '_> {
 
     fn unify_ty_ty(&self, lhs: TyId, rhs: TyId, span: Range<u32>, module: ModuleId) {
         fn occurs_check(ty_ctx: &TyContext, ty: TyId, var: TyId) -> bool {
-            match ty_ctx.get_ty(ty) {
+            match ty_ctx.ty(ty) {
                 Ty::Int | Ty::UInt | Ty::Byte | Ty::Float | Ty::Bool | Ty::Named { .. } => false,
                 Ty::Tuple(field_tys) => field_tys.values().any(|&ty| occurs_check(ty_ctx, ty, var)),
                 Ty::Func(params, ret_ty) => {
@@ -79,7 +79,7 @@ impl TypeChecker<'_, '_, '_> {
             }
         }
 
-        match (self.ty_ctx.get_ty(lhs), self.ty_ctx.get_ty(rhs)) {
+        match (self.ty_ctx.ty(lhs), self.ty_ctx.ty(rhs)) {
             (Ty::Int, Ty::Int)
             | (Ty::UInt, Ty::UInt)
             | (Ty::Byte, Ty::Byte)
@@ -167,7 +167,7 @@ impl TypeChecker<'_, '_, '_> {
 }
 
 fn check_inferred(ty_ctx: &TyContext, ty: TyId) -> bool {
-    match ty_ctx.get_ty(ty) {
+    match ty_ctx.ty(ty) {
         Ty::Int | Ty::UInt | Ty::Byte | Ty::Float | Ty::Bool | Ty::Named { .. } => true,
         Ty::Tuple(field_tys) => field_tys.values().all(|&ty| check_inferred(ty_ctx, ty)),
         Ty::Func(params, ret_ty) => {

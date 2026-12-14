@@ -27,13 +27,13 @@ struct LowerInfo<'ext, 'mir, 'func> {
 }
 
 /// Lowers the provided [`Hir`] into a [`Mir`].
-pub fn lower(hir: &Hir, ty_ctx: &mut TyContext, handler: ErrorHandler<'_>) -> Mir {
+pub fn lower(hir: &Hir, ty_ctx: &mut TyContext, handler: &ErrorHandler<'_>) -> Mir {
     let mut mir = Mir::default();
 
     todo!("Lower ctors");
 
     for def in hir.defs() {
-        let func = lower_item(hir, ty_ctx, &handler, &mut mir, def);
+        let func = lower_item(hir, ty_ctx, handler, &mut mir, def);
         mir.add_func(def, func);
     }
 
@@ -103,7 +103,7 @@ fn lower_const(
 }
 
 fn lower_ctor(ty_ctx: &TyContext, ty: TyId) -> Func {
-    let Ty::Named { fields, ctor, .. } = ty_ctx.get_ty(ty) else {
+    let Ty::Named { fields, ctor, .. } = ty_ctx.ty(ty) else {
         unreachable!("ICE: Attempted to lower constructor for non-named type")
     };
 

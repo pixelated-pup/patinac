@@ -45,11 +45,13 @@ impl<'ctx> CodegenState<'_, 'ctx> {
     }
 
     pub fn sret(&self, size: u32) -> Attribute {
+        // TODO: Use b8 instead of i8?
         self.ctx
             .create_type_attribute(attr_id("sret"), self.ty_i8().array_type(size).into())
     }
 
     pub fn byval(&self, size: u32) -> Attribute {
+        // TODO: Use b8 instead of i8?
         self.ctx
             .create_type_attribute(attr_id("byval"), self.ty_i8().array_type(size).into())
     }

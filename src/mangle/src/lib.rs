@@ -87,7 +87,7 @@ fn mangle_module_path(pkg: &Package, module: ModuleId, buf: &mut String) {
 }
 
 fn mangle_ty(pkg: &Package, ty_ctx: &TyContext, ty: TyId, buf: &mut String) {
-    match ty_ctx.get_ty(ty) {
+    match ty_ctx.ty(ty) {
         Ty::Int => buf.push('i'),
         Ty::UInt => buf.push('u'),
         Ty::Byte => buf.push('b'),

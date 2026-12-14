@@ -4,7 +4,7 @@ use irs::ast::{ParamTy, Ty, TyKind};
 
 use crate::{Parser, Result, TokKind};
 
-impl Parser<'_> {
+impl Parser<'_, '_> {
     pub(crate) fn ty(&mut self) -> Result<Ty> {
         match self.peek()?.kind {
             TokKind::LParen => self

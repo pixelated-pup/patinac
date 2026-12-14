@@ -1,14 +1,15 @@
 mod arm64;
+pub mod patina;
 mod sysv64;
 mod x64;
 
 use inkwell::{
     attributes::{Attribute, AttributeLoc},
-    types::{BasicMetadataTypeEnum, BasicType, FunctionType},
+    types::{BasicMetadataTypeEnum, BasicType, BasicTypeEnum, FunctionType},
     values::FunctionValue,
 };
 
-use irs::ty::{Param, Ty, TyId};
+use irs::ty::{Param, Ty, TyContext, TyId};
 
 use crate::{CodegenState, config::Target};
 
@@ -22,25 +23,46 @@ pub struct FuncSig {
 }
 
 impl FuncSig {
-    pub fn llvm_ty<'ctx>(&self, state: &CodegenState<'_, 'ctx>) -> FunctionType<'ctx> {
+    pub fn c(ty_ctx: &TyContext, target: Target, params: &[Param], ret_ty: TyId) -> FuncSig {
+        match target {
+            Target::X86_64WindowsMSVC | Target::X86_64WindowsGNU => {
+                FuncSig::x64(ty_ctx, params, ret_ty)
+            }
+            Target::X86_64LinuxGNU => FuncSig::sysv64(ty_ctx, params, ret_ty),
+            Target::Arm64WindowsMSVC | Target::Arm64Linux => {
+                FuncSig::arm64(ty_ctx, params, ret_ty, false)
+            }
+            Target::Arm64Mac => FuncSig::arm64(ty_ctx, params, ret_ty, true),
+        }
+    }
+
+    pub fn llvm_ty<'ctx>(
+        &self,
+        state: &CodegenState<'_, 'ctx>,
+        with_env: bool,
+    ) -> FunctionType<'ctx> {
         let indirect_ret = matches!(self.ret.mode, PassMode::Pointer(_));
 
-        let mut param_tys = Vec::with_capacity(self.params.len() + indirect_ret as usize);
+        let param_count = self.params.len() + indirect_ret as usize + with_env as usize;
+        let mut param_tys = Vec::with_capacity(param_count);
 
         if indirect_ret {
             param_tys.push(state.ty_ptr().into());
         }
 
-        param_tys.extend(self.params.iter().filter_map(|param| match param.mode {
-            PassMode::Ignore => None::<BasicMetadataTypeEnum<'_>>,
-            PassMode::Direct(_) => Some(state.lower_ty(param.ty).into()),
-            PassMode::Pointer(_) | PassMode::Stack(_) => Some(state.ty_ptr().into()),
-        }));
+        let param_ty_iter = self
+            .params
+            .iter()
+            .filter_map(|param| param.llvm_ty(state).map(BasicMetadataTypeEnum::from));
+        param_tys.extend(param_ty_iter);
 
-        match self.ret.mode {
-            PassMode::Ignore | PassMode::Pointer(_) => state.ty_void().fn_type(&param_tys, false),
-            PassMode::Direct(_) => state.lower_ty(self.ret.ty).fn_type(&param_tys, false),
-            PassMode::Stack(_) => panic!("ICE: Stack pass mode is not valid for return types"),
+        if with_env {
+            param_tys.push(state.ty_ptr().into());
+        }
+
+        match self.ret.llvm_ty(state) {
+            Some(ty) => ty.fn_type(&param_tys, false),
+            None => state.ty_void().fn_type(&param_tys, false),
         }
     }
 }
@@ -52,6 +74,18 @@ pub struct ParamAbi {
     pub ty: TyId,
     /// How it should be passed/returned.
     pub mode: PassMode,
+}
+
+impl ParamAbi {
+    fn llvm_ty<'ctx>(self, state: &CodegenState<'_, 'ctx>) -> Option<BasicTypeEnum<'ctx>> {
+        match self.mode {
+            PassMode::Ignore => None,
+            PassMode::Direct(_) => Some(state.lower_ty(param.ty).into()),
+            PassMode::Pointer(_) | PassMode::Stack(_) => Some(state.ty_ptr().into()),
+        }
+
+        todo!()
+    }
 }
 
 /// How a parameter or return type should be passed.
@@ -86,10 +120,24 @@ bitflags::bitflags! {
 }
 
 impl ParamAttrs {
-    pub const DEFAULT_PTR_ATTRS: Self = Self::NoFree
+    pub const IMMUT_PTR_ATTRS: Self = Self::NoFree
         .union(Self::NoAlias)
         .union(Self::NoUndef)
-        .union(Self::NonNull);
+        .union(Self::NonNull)
+        .union(Self::ReadOnly);
+    pub const MUT_PTR_ATTRS: Self = Self::NoFree
+        .union(Self::NoAlias)
+        .union(Self::NoUndef)
+        .union(Self::NonNull)
+        .union(Self::Writable);
+
+    pub fn ptr_attrs(is_mut: bool) -> Self {
+        if is_mut {
+            Self::MUT_PTR_ATTRS
+        } else {
+            Self::IMMUT_PTR_ATTRS
+        }
+    }
 
     pub fn apply<'ctx>(
         self,
@@ -127,67 +175,23 @@ impl ParamAttrs {
 }
 
 impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
-    pub fn func_sig(&self, params: &[Param], ret_ty: TyId) -> FuncSig {
-        let params = params
-            .iter()
-            .map(|p| {
-                let mode = if p.mutable {
-                    PassMode::Pointer(ParamAttrs::empty())
-                } else {
-                    self.get_pass_mode(p.ty, false)
-                };
-                ParamAbi { ty: p.ty, mode }
-            })
-            .collect();
-
-        let ret = ParamAbi {
-            ty: ret_ty,
-            mode: self.get_pass_mode(ret_ty, true),
-        };
-
-        FuncSig { params, ret }
-    }
-
     // pub(crate) fn func_sig_closure(&mut self, params: &[Param], ret_ty: TyId) -> FuncSig {
     //     let mut base_sig = self.func_sig(params, ret_ty);
     //     base_sig.params.push(ParamAbi { ty: (), mode: () });
     // }
 
     pub fn func_sig_c(&self, params: &[Param], ret_ty: TyId) -> FuncSig {
-        match self.target.c_call_conv() {
-            CCallConv::SysV64 => self.func_sig_sysv64(params, ret_ty),
-            CCallConv::X64 => self.func_sig_x64(params, ret_ty),
-            CCallConv::ARM64 => self.func_sig_arm64(params, ret_ty),
+        match self.target {
+            Target::X86_64WindowsMSVC | Target::X86_64WindowsGNU => {
+                FuncSig::x64(self.ty_ctx, params, ret_ty)
+            }
+            Target::X86_64LinuxGNU => FuncSig::sysv64(self.ty_ctx, params, ret_ty),
+            Target::Arm64WindowsMSVC | Target::Arm64Linux => {
+                FuncSig::arm64(self.ty_ctx, params, ret_ty, false)
+            }
+            Target::Arm64Mac => FuncSig::arm64(self.ty_ctx, params, ret_ty, true),
         }
     }
-
-    // fn get_pass_mode(&self, ty: TyId, ret: bool) -> PassMode {
-    //     match self.ty_ctx.get_ty(ty) {
-    //         Ty::Int | Ty::UInt | Ty::Byte | Ty::Float | Ty::Bool => {
-    //             PassMode::Direct(ParamAttrs::NoUndef)
-    //         }
-    //         Ty::Tuple(field_tys) => {
-    //             if field_tys.is_empty() {
-    //                 PassMode::Ignore
-    //             } else if field_tys.len() == 1 {
-    //                 let ty = field_tys.values().next().unwrap();
-    //                 self.get_pass_mode(*ty, ret)
-    //             } else {
-    //                 PassMode::Pointer(())
-    //             }
-    //         }
-    //         Ty::Func(_, _) => PassMode::Pointer(ParamAttrs::NonNull | ParamAttrs::NoUndef),
-    //         Ty::Named {
-    //             ident,
-    //             opaque,
-    //             fields,
-    //             ctor,
-    //             module,
-    //         } => todo!(),
-    //         Ty::Var(ty_id) => todo!(),
-    //         Ty::IntVar(ty_id) => todo!(),
-    //     }
-    // }
 }
 
 /// The different C calling conventions used across targets.

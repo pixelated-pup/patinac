@@ -94,15 +94,12 @@ impl Diagnostic for Report {
 }
 
 /// The type of the callback functions wrapped by [`ErrorHandler`].
-pub type HandlerCallback<'cb> = &'cb dyn Fn(Report, Range<u32>, ModuleId);
+pub type HandlerCallback<'cb> = &'cb (dyn Fn(Report, Range<u32>, ModuleId) + Send + Sync);
 
 /// A utility type to handle configurable, recoverable diagnostic reporting.
 ///
-/// The primary usecase is reporting errors via [`err()`][Self::err()] and returning the [`HandledError`].
-/// This type internally tracks if any errors have been reported, which can be used through [`checked()`][`Self::checked()`].
-///
-/// Cloning this type is cheap, and it could implement `Copy` but doesn't for similar reasons to iterators.
-#[derive(Clone)]
+/// The primary usecase is reporting errors via [`Self::report_ctx()`] or [`Self::report()`] and propagating the [`HandledError`].
+/// This type internally tracks if any errors have been reported, which can be accessed using [`Self::checked()`].
 pub struct ErrorHandler<'cb> {
     f: HandlerCallback<'cb>,
     has_err: Cell<bool>,
@@ -120,9 +117,7 @@ impl<'callback> ErrorHandler<'callback> {
     /// Constructs an error handler for use in tests, providing simple debug output of errors.
     #[expect(clippy::use_debug, reason = "debug output is desirable for tests")]
     pub const fn test() -> Self {
-        Self::new(&|report, span, module| {
-            eprintln!("{report:?} (mod: {module:?}, span: {span:?})");
-        })
+        Self::new(&|report, span, module| eprintln!("{report:?} (mod: {module:?}, span: {span:?})"))
     }
 
     /// Reports the provided diagnostic and produces a [`HandledError`] for the caller to use.

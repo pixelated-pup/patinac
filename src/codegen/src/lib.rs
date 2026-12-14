@@ -15,17 +15,12 @@ mod exprs;
 mod func;
 mod funcs;
 
-use foldhash::{HashMap, HashMapExt as _};
 use inkwell::{
     AddressSpace, FloatPredicate, IntPredicate,
-    attributes::AttributeLoc,
     basic_block::BasicBlock,
     builder::Builder,
-    context::{AsContextRef, Context},
-    llvm_sys::{
-        LLVMCallConv,
-        core::{LLVMByteTypeInContext, LLVMGetByteTypeWidth},
-    },
+    context::Context,
+    llvm_sys::LLVMCallConv,
     module::{Linkage, Module},
     passes::PassBuilderOptions,
     targets::{
@@ -238,40 +233,6 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
         call.try_as_basic_value().basic()
     }
 
-    fn lower_ty(&self, ty: TyId) -> BasicTypeEnum<'ctx> {
-        let layout = self.ty_ctx.layout_of(ty);
-        match self.ty_ctx.get_ty(ty) {
-            Ty::Int | Ty::UInt => self.ty_i64().as_basic_type_enum(),
-            Ty::Byte => self.ty_i8().as_basic_type_enum(),
-            Ty::Float => self.ty_f64().as_basic_type_enum(),
-            Ty::Bool => self.ty_bool().as_basic_type_enum(),
-            Ty::Tuple(elem_tys) => {
-                let field_tys: Vec<_> = layout
-                    .fields
-                    .as_ref()
-                    .expect("ICE: Tuple type with no field layout")
-                    .order
-                    .iter()
-                    .map(|f| self.lower_ty(elem_tys[*f]))
-                    .collect();
-                self.ctx.struct_type(&field_tys, false).as_basic_type_enum()
-            }
-            Ty::Func(..) => self.ty_closure(),
-            Ty::Named { fields, .. } => {
-                let field_tys: Vec<_> = layout
-                    .fields
-                    .as_ref()
-                    .expect("ICE: Tuple type with no field layout")
-                    .order
-                    .iter()
-                    .map(|f| self.lower_ty(fields[*f].ty))
-                    .collect();
-                self.ctx.struct_type(&field_tys, false).as_basic_type_enum()
-            }
-            Ty::Var(_) | Ty::IntVar(_) => panic!("ICE: Type variables in codegen"),
-        }
-    }
-
     fn ty_i64(&self) -> IntType<'ctx> {
         self.ctx.i64_type()
     }
@@ -292,66 +253,26 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
         self.ctx.ptr_type(AddressSpace::default())
     }
 
+    fn ty_b8(&self) -> ! {
+        todo!("Byte type (blocked on https://github.com/TheDan64/inkwell/issues/748)")
+    }
+
     fn ty_void(&self) -> VoidType<'ctx> {
         self.ctx.void_type()
     }
 
     fn ty_closure(&self) -> BasicTypeEnum<'ctx> {
-        match self.ty_ptr().as_basic_type_enum() {
-            BasicTypeEnum::ArrayType(array_type) => todo!(),
-            BasicTypeEnum::FloatType(float_type) => todo!(),
-            BasicTypeEnum::IntType(int_type) => todo!(),
-            BasicTypeEnum::PointerType(pointer_type) => todo!(),
-            BasicTypeEnum::StructType(struct_type) => todo!(),
-            BasicTypeEnum::VectorType(vector_type) => todo!(),
-            BasicTypeEnum::ScalableVectorType(scalable_vector_type) => todo!(),
-        }
-
         self.ctx
             .struct_type(
                 &[
-                    // Function
+                    // Function.
                     self.ty_ptr().into(),
-                    // Environment
-                    self.ty_ptr().into(),
-                    // Drop
-                    self.ty_ptr().into(),
-                    // Copy
+                    // Drop, Copy, Environment. Null if no captures.
                     self.ty_ptr().into(),
                 ],
                 false,
             )
             .as_basic_type_enum()
-    }
-
-    fn func_ty(&mut self, params: &[Param], ret_ty: TyId, env: bool) -> FunctionType<'ctx> {
-        let mut param_tys: Vec<_> = params
-            .iter()
-            .filter_map(|p| {
-                if self.ty_ctx.is_zst(p.ty) {
-                    None // Skip passing ZSTs.
-                } else if p.mutable || self.ty_ctx.is_indirect(p.ty) {
-                    Some(self.ty_ptr().into()) // Pass by pointer for mutable parameters or indirect types.
-                } else {
-                    Some(self.lower_ty(p.ty).into()) // Pass by value otherwise.
-                }
-            })
-            .collect();
-
-        // Add parameter for environment if needed.
-        if env {
-            param_tys.push(self.ty_ptr().into());
-        }
-
-        // Add parameter for return pointer if needed.
-        match self.ty_ctx.layout_of(ret_ty).pass_kind {
-            PassKind::DontPass => self.ctx.void_type().fn_type(&param_tys, false),
-            PassKind::ByPointer => {
-                param_tys.insert(0, self.ty_ptr().into());
-                self.ctx.void_type().fn_type(&param_tys, false)
-            }
-            PassKind::Direct => self.lower_ty(ret_ty).fn_type(&param_tys, false),
-        }
     }
 
     fn const_i64_signed(&self, value: i64) -> IntValue<'ctx> {
@@ -377,15 +298,14 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
         }
     }
 
-    fn const_null(&self) -> PointerValue<'ctx> {
+    fn const_ptr_null(&self) -> PointerValue<'ctx> {
         self.ty_ptr().const_null()
     }
 
-    fn dangling(&self, ty: TyId) -> PointerValue<'ctx> {
-        let align = self.ty_ctx.layout_of(ty).align;
-        self.builder
-            .build_int_to_ptr(self.const_i64_unsigned(align.into()), self.ty_ptr(), "")
-            .unwrap()
+    fn const_ptr_dangling(&self, ty: TyId) -> PointerValue<'ctx> {
+        let layout = self.ty_ctx.layout_of(ty);
+        self.const_i64_unsigned(layout.align.into())
+            .const_to_pointer(self.ty_ptr())
     }
 
     fn build_local_alloca(&mut self, func: &'ext Func, local: LocalId) -> PointerValue<'ctx> {
@@ -406,6 +326,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
         }
 
         let layout = self.ty_ctx.layout_of(local.ty);
+        // TODO: Use b8 instead of i8?
         let alloc = self
             .builder
             .build_alloca(self.ty_i8().array_type(layout.size), name)
@@ -423,6 +344,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
 
     fn build_gep(&self, base: PointerValue<'ctx>, offset: u32) -> PointerValue<'ctx> {
         let offset = self.const_i64_unsigned(offset.into());
+        // TODO: Use b8 instead of i8?
         unsafe {
             self.builder
                 .build_in_bounds_gep(self.ty_i8(), base, &[offset], "")
@@ -447,7 +369,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
     }
 
     fn build_read(&mut self, ty: TyId, place: PointerValue<'ctx>) -> BasicValueEnum<'ctx> {
-        match self.ty_ctx.get_ty(ty) {
+        match self.ty_ctx.ty(ty) {
             Ty::Int | Ty::UInt => self.builder.build_load(self.ty_i64(), place, "").unwrap(),
             Ty::Byte => self.builder.build_load(self.ty_i8(), place, "").unwrap(),
             Ty::Bool => self.builder.build_load(self.ty_bool(), place, "").unwrap(),
@@ -458,7 +380,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
     }
 
     fn build_store(&self, ty: TyId, dst: PointerValue<'ctx>, value: BasicValueEnum<'ctx>) {
-        match self.ty_ctx.get_ty(ty) {
+        match self.ty_ctx.ty(ty) {
             // Avoid generating actual stores of ZST types.
             _ if self.ty_ctx.is_zst(ty) => {}
             Ty::Int | Ty::UInt | Ty::Byte | Ty::Float | Ty::Bool => {
@@ -472,7 +394,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
     }
 
     fn build_copy(&mut self, ty: TyId, src: PointerValue<'ctx>, dst: PointerValue<'ctx>) {
-        match self.ty_ctx.get_ty(ty) {
+        match self.ty_ctx.ty(ty) {
             Ty::Int | Ty::UInt | Ty::Byte | Ty::Bool | Ty::Float => {
                 let value = self.build_read(ty, src);
                 self.build_store(ty, dst, value);
@@ -508,7 +430,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
     }
 
     fn build_drop(&mut self, ty: TyId, place: PointerValue<'ctx>) {
-        match self.ty_ctx.get_ty(ty) {
+        match self.ty_ctx.ty(ty) {
             Ty::Int | Ty::UInt | Ty::Byte | Ty::Float | Ty::Bool => {} // Trivial types.
             Ty::Tuple(field_tys) => {
                 let func = self.fields_drop(ty, field_tys);
@@ -546,7 +468,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
         lhs: BasicValueEnum<'ctx>,
         rhs: BasicValueEnum<'ctx>,
     ) -> IntValue<'ctx> {
-        match self.ty_ctx.get_ty(ty) {
+        match self.ty_ctx.ty(ty) {
             Ty::Int | Ty::UInt | Ty::Byte | Ty::Bool => self
                 .builder
                 .build_int_compare(
@@ -613,7 +535,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
     fn build_malloc(&mut self, ty: TyId) -> PointerValue<'ctx> {
         let layout = self.ty_ctx.layout_of(ty);
         if layout.is_zst() {
-            self.dangling(ty)
+            self.const_ptr_dangling(ty)
         } else {
             let malloc = self.malloc();
             self.build_call(

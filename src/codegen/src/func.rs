@@ -26,7 +26,7 @@ impl<'st, 'ext, 'ctx> FunctionContext<'st, 'ext, 'ctx> {
         let name = mangle::func_symbol(state.pkg, state.ty_ctx, def);
 
         let def_info = state.ty_ctx.def(def);
-        let func_sig = state.func_sig(&def_info.params, def_info.ret_ty);
+        let func_sig = FuncSig::patina(state.ty_ctx, &def_info.params, def_info.ret_ty);
 
         let mir_func = state.mir.func(def);
 

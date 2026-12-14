@@ -6,7 +6,7 @@ use irs::ast::{Arg, BlockExpr, Expr, ExprKind, InfixOp, LitExpr, MatchArm, Prefi
 
 use crate::{ErrorKind, Parser, Result, TokKind};
 
-impl Parser<'_> {
+impl Parser<'_, '_> {
     pub(crate) fn stmt(&mut self) -> Result<Stmt> {
         match self.peek()?.kind {
             TokKind::Let => {

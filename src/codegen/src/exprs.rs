@@ -170,7 +170,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
 
     fn emit_print(&mut self, func: &'ext Func, value: &Value) {
         let ty = self.value_ty(func, value);
-        let format = match self.ty_ctx.get_ty(ty) {
+        let format = match self.ty_ctx.ty(ty) {
             Ty::Int => "%lld\n",
             Ty::UInt => "%llu\n",
             Ty::Byte => "%hhu\n",
@@ -191,7 +191,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
     fn emit_place(&mut self, func: &'ext Func, place: &Place) -> PointerValue<'ctx> {
         let ty = self.place_ty(func, place);
         if self.ty_ctx.is_zst(ty) {
-            return self.dangling(ty);
+            return self.const_ptr_dangling(ty);
         }
 
         let mut base = self.locals[place.base];
@@ -414,8 +414,7 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
         match callee {
             Callee::Direct(def) => self.build_call(self.funcs[*def], &args),
             Callee::Closure(closure) => {
-                let Ty::Func(params, ret_ty) = self.ty_ctx.get_ty(self.value_ty(func, closure))
-                else {
+                let Ty::Func(params, ret_ty) = self.ty_ctx.ty(self.value_ty(func, closure)) else {
                     unreachable!("ICE: Incorrect type for function callee");
                 };
                 let closure = self.emit_value(func, closure).into_pointer_value();

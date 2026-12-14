@@ -1,51 +1,6 @@
 use irs::ty::{FieldId, Param, Ty, TyContext, TyId};
 
-use crate::{
-    CodegenState,
-    abi::{FuncSig, ParamAbi, ParamAttrs, PassMode},
-};
-
-impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
-    pub fn func_sig_sysv64(&self, params: &[Param], ret_ty: TyId) -> FuncSig {
-        let params = params
-            .iter()
-            .map(|p| {
-                if p.mutable {
-                    let mode = PassMode::Pointer(ParamAttrs::DEFAULT_PTR_ATTRS);
-                    ParamAbi { ty: p.ty, mode }
-                } else {
-                    self.param_abi_sysv64(p.ty, false)
-                }
-            })
-            .collect();
-
-        let ret = self.param_abi_sysv64(ret_ty, true);
-
-        FuncSig { params, ret }
-    }
-
-    fn param_abi_sysv64(&self, ty: TyId, ret: bool) -> ParamAbi {
-        let mode = match classify(self.ty_ctx, ty) {
-            Class::Single(CoreClass::None) => PassMode::Ignore,
-            Class::Single(_) | Class::Pair(_) => {
-                let mut attrs = ParamAttrs::NoUndef;
-                if let Ty::Bool = self.ty_ctx.get_ty(ty) {
-                    attrs.insert(ParamAttrs::ZeroExt);
-                }
-                PassMode::Direct(attrs)
-            }
-            Class::Memory => {
-                if ret {
-                    PassMode::Pointer(ParamAttrs::DEFAULT_PTR_ATTRS)
-                } else {
-                    PassMode::Stack(ParamAttrs::DEFAULT_PTR_ATTRS)
-                }
-            }
-        };
-
-        ParamAbi { ty, mode }
-    }
-}
+use crate::abi::{FuncSig, ParamAbi, ParamAttrs, PassMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Class {
@@ -61,8 +16,54 @@ enum CoreClass {
     None,
 }
 
+impl FuncSig {
+    pub fn sysv64(ty_ctx: &TyContext, params: &[Param], ret_ty: TyId) -> Self {
+        let params = params
+            .iter()
+            .map(|p| {
+                if p.mutable {
+                    let mode = PassMode::Pointer(ParamAttrs::MUT_PTR_ATTRS);
+                    ParamAbi { ty: p.ty, mode }
+                } else {
+                    param_abi(ty_ctx, p.ty, false)
+                }
+            })
+            .collect();
+
+        let ret = param_abi(ty_ctx, ret_ty, true);
+
+        FuncSig { params, ret }
+    }
+}
+
+fn param_abi(ty_ctx: &TyContext, ty: TyId, is_ret: bool) -> ParamAbi {
+    let mode = match classify(ty_ctx, ty) {
+        // should be passed as no
+        Class::Single(CoreClass::None) => PassMode::Ignore,
+        Class::Single(_) | Class::Pair(_) => {
+            let mut attrs = ParamAttrs::NoUndef;
+            if ty == ty_ctx.bool() {
+                attrs.insert(ParamAttrs::ZeroExt);
+            }
+            // should be passed in 1 reg as i8, i64, or double if single, and 2 regs as mix of i64s and doubles if pair
+            PassMode::Direct(attrs)
+        }
+        Class::Memory => {
+            if is_ret {
+                // should be passed as `ptr`
+                PassMode::Pointer(ParamAttrs::MUT_PTR_ATTRS)
+            } else {
+                // should be passed as `byval ptr`
+                PassMode::Stack(ParamAttrs::IMMUT_PTR_ATTRS)
+            }
+        }
+    };
+
+    ParamAbi { ty, mode }
+}
+
 fn classify(ty_ctx: &TyContext, ty: TyId) -> Class {
-    match ty_ctx.get_ty(ty) {
+    match ty_ctx.ty(ty) {
         Ty::Int | Ty::UInt | Ty::Byte | Ty::Bool => Class::Single(CoreClass::Int),
         Ty::Float => Class::Single(CoreClass::Sse),
         Ty::Tuple(field_tys) => {

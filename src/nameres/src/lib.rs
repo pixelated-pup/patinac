@@ -21,10 +21,10 @@ use crate::{
     scope::{ScopeInfo, Visibility},
 };
 
-struct ResolveInfo<'pkg, 'err> {
+struct ResolveInfo<'pkg, 'hdl> {
     package: &'pkg Package,
     asts: &'pkg SecondaryMap<ModuleId, Ast>,
-    handler: ErrorHandler<'err>,
+    handler: &'hdl ErrorHandler<'hdl>,
     hir: Hir,
     scopes: ScopeInfo<'pkg>,
 }
@@ -36,7 +36,7 @@ struct ResolveInfo<'pkg, 'err> {
 pub fn resolve(
     package: &Package,
     asts: &SecondaryMap<ModuleId, Ast>,
-    handler: ErrorHandler,
+    handler: &ErrorHandler,
 ) -> Result<Hir> {
     let mut info = ResolveInfo {
         package,

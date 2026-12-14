@@ -20,7 +20,7 @@ impl<'ctx> CodegenState<'_, 'ctx> {
                     .into_pointer_value();
                 let is_null = this
                     .builder
-                    .build_int_compare(IntPredicate::EQ, ptr, this.const_null(), "")
+                    .build_int_compare(IntPredicate::EQ, ptr, this.const_ptr_null(), "")
                     .unwrap();
                 this.builder
                     .build_conditional_branch(is_null, panic_block, ret_block)

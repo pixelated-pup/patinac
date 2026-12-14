@@ -13,11 +13,18 @@ use irs::ast::{Arg, BlockExpr, ExprKind, InfixOp, PrefixOp, Stmt};
 
 use crate::{Parser, TokKind};
 
+impl<'src> Parser<'_, 'src> {
+    /// Constructs a [`Parser`] for `src`, using testing-suitable defaults for the [`ModuleId`] and [`ErrorHandler`].
+    pub fn new_test(src: &'src str) -> Self {
+        Self::new(ModuleId::default(), &ErrorHandler::test(), src)
+    }
+}
+
 proptest! {
     #[test]
     fn doesnt_crash(toks in vec(TokKind::arbitrary(), 8..=512)) {
         let raw = toks.iter().map(|t| t.reverse()).join(" ");
-        let _ = Parser::new(ModuleId::default(), &raw, ErrorHandler::new(&|_, _, _| {})).parse();
+        let _ = Parser::new(ModuleId::default(), &ErrorHandler::new(&|_, _, _| {}), &raw).parse();
     }
 }
 

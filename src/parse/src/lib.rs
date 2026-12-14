@@ -31,17 +31,17 @@ use crate::{
 /// Manages the state needing for parsing.
 ///
 /// Construct with [`Parser::new()`], then produce an [`Ast`] (or errors) with [`Parser::parse()`].
-pub struct Parser<'src> {
+pub struct Parser<'hdl, 'src> {
     module: ModuleId,
-    handler: ErrorHandler<'src>,
+    handler: &'hdl ErrorHandler<'hdl>,
     src: &'src str,
     toks: Vec<Result<Tok, Range<u32>>>,
     pos: usize,
 }
 
-impl<'src> Parser<'src> {
+impl<'hdl, 'src> Parser<'hdl, 'src> {
     /// Constructs a [`Parser`] for `src`, reporting errors through `handler`.
-    pub fn new(module: ModuleId, src: &'src str, handler: ErrorHandler<'src>) -> Self {
+    pub fn new(module: ModuleId, handler: &'hdl ErrorHandler<'hdl>, src: &'src str) -> Self {
         Self {
             module,
             handler,
@@ -49,12 +49,6 @@ impl<'src> Parser<'src> {
             toks: lex::lex(src),
             pos: 0,
         }
-    }
-
-    /// Constructs a [`Parser`] for `src`, using testing-suitable defaults for the [`ModuleId`] and [`ErrorHandler`].
-    #[cfg(test)]
-    pub fn new_test(src: &'src str) -> Self {
-        Self::new(ModuleId::default(), src, ErrorHandler::test())
     }
 
     /// Parses the source this [`Parser`] was constructed with into an [`Ast`].

@@ -95,30 +95,26 @@ pub fn compile(args: Args) -> ExitCode {
     eprintln!("Parsing...");
     let Ok(asts) = sources
         .iter()
-        .map(|(id, src)| {
-            Parser::new(id, src, handler.clone())
-                .parse()
-                .map(|ast| (id, ast))
-        })
+        .map(|(id, src)| Parser::new(id, &handler, src).parse().map(|ast| (id, ast)))
         .collect()
     else {
         return ExitCode::FAILURE;
     };
 
     eprintln!("Resolving...");
-    let Ok(mut hir) = nameres::resolve(&pkg, &asts, handler.clone()) else {
+    let Ok(mut hir) = nameres::resolve(&pkg, &handler, &asts) else {
         return ExitCode::FAILURE;
     };
 
     let mut ty_ctx = TyContext::new();
 
     eprintln!("Typechecking...");
-    let Ok(()) = typecheck::type_hir(&mut hir, &mut ty_ctx, handler.clone()) else {
+    let Ok(()) = typecheck::type_hir(&mut hir, &mut ty_ctx, &handler) else {
         return ExitCode::FAILURE;
     };
 
     eprintln!("Lowering...");
-    let mir = lower::lower(&hir, &mut ty_ctx, handler.clone());
+    let mir = lower::lower(&hir, &mut ty_ctx, &handler);
 
     eprintln!("Emitting...");
     let mode = if args.check {

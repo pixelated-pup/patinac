@@ -176,7 +176,7 @@ impl TypeChecker<'_, '_, '_> {
 
         let base = self.hir.expr(base);
 
-        match self.ty_ctx.get_ty(base_ty) {
+        match self.ty_ctx.ty(base_ty) {
             Ty::Named { opaque, module, .. } if *opaque && *module != base.module => {
                 self.report(ErrorKind::OpaqueType(base_ty), base.span, base.module);
             }

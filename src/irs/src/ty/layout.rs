@@ -1,22 +1,25 @@
+use std::sync::Arc;
+
 use ds::arena::SideArena;
 
 use crate::ty::{FieldId, Ty, TyContext, TyId};
 
-/// Size of a pointer in bytes.
-pub const PTR_SIZE: u32 = 8;
-
-#[derive(Debug)]
+/// The layout information of a type.
+/// Acquired through [`TyContext::layout_of`].
+#[derive(Clone, Debug)]
 pub struct Layout {
     /// Inline size, in bytes.
     pub size: u32,
-    /// Alignment, in bytes.
+    /// Alignment, in bytes. Assumed to never be larger than 8.
     pub align: u32,
+    /// If this type is uninhabited.
     pub uninhabited: bool,
-    /// Field layout, if this is a record or tuple.
-    pub fields: Option<FieldLayout>,
+    /// Field layout, if this is a record or tuple. Reference-counted for caching.
+    pub fields: Option<Arc<FieldLayout>>,
 }
 
 impl Layout {
+    /// Returns whether the type is a ZST.
     pub fn is_zst(&self) -> bool {
         self.size == 0
     }
@@ -32,11 +35,16 @@ pub struct FieldLayout {
 }
 
 impl TyContext {
-    /// TODO: Caching
+    /// Returns the [`Layout`] of a type. Performs caching.
+    ///
     /// # Panics
     /// Panics if the provided type is a [`Ty::Var`] or [`Ty::IntVar`].
     pub fn layout_of(&self, ty: TyId) -> Layout {
-        match self.get_ty(ty) {
+        if let Some(ty) = self.layouts.borrow().get(ty) {
+            return ty.clone();
+        }
+
+        let layout = match self.ty(ty) {
             Ty::Int | Ty::UInt | Ty::Float => Layout {
                 size: 8,
                 align: 8,
@@ -50,61 +58,71 @@ impl TyContext {
                 fields: None,
             },
             Ty::Tuple(field_tys) => {
-                let align = field_tys
-                    .values()
-                    .map(|&ty| self.layout_of(ty).align)
-                    .max()
-                    .unwrap_or(1);
-
-                let mut sorted_field_tys: Vec<(FieldId, &TyId)> = field_tys.iter().collect();
-                sorted_field_tys.sort_by_key(|&(_, &ty)| self.layout_of(ty).align);
-
-                let mut size = 0;
-                let mut uninhabited = false;
-                let mut fields = FieldLayout::default();
-
-                for (id, ty) in sorted_field_tys {
-                    let layout = self.layout_of(*ty);
-                    uninhabited |= layout.uninhabited;
-                    let align = layout.align;
-                    // Add padding after the previous field.
-                    let padding = (align - (size % align)) % align;
-                    fields.offsets.insert(id, size + padding);
-                    size += padding + layout.size
-                }
-
-                size += (align - (size % align)) % align;
-
-                Layout {
-                    size,
-                    align,
-                    uninhabited,
-                    fields: Some(fields),
-                }
+                self.layout_of_aggregate(field_tys.iter().map(|(field, ty)| (field, *ty)))
             }
             Ty::Func(_, _) => Layout {
-                size: PTR_SIZE * 4,
-                align: PTR_SIZE,
+                size: 16,
+                align: 8,
                 uninhabited: false,
                 fields: None,
             },
-            Ty::Named {
-                ident,
-                opaque,
-                fields,
-                ctor,
-                module,
-            } => todo!(),
+            Ty::Named { fields, .. } => {
+                self.layout_of_aggregate(fields.iter().map(|(field, info)| (field, info.ty)))
+            }
             Ty::Var(_) | Ty::IntVar(_) => panic!("Attempted to compute layout of type variable"),
+        };
+        self.layouts.borrow_mut().insert(ty, layout.clone());
+        layout
+    }
+
+    fn layout_of_aggregate(&self, field_tys: impl IntoIterator<Item = (FieldId, TyId)>) -> Layout {
+        let fields = {
+            let mut fields: Vec<(FieldId, Layout)> = field_tys
+                .into_iter()
+                .map(|(field, ty)| (field, self.layout_of(ty)))
+                .collect();
+            fields.sort_by_key(|(_, layout)| layout.align);
+            fields
+        };
+
+        let align = fields
+            .iter()
+            .map(|(_, layout)| layout.align)
+            .max()
+            .unwrap_or(1);
+
+        let mut size = 0;
+        let mut uninhabited = false;
+        let mut field_layout = FieldLayout::default();
+
+        for (id, layout) in fields {
+            uninhabited |= layout.uninhabited;
+            let align = layout.align;
+            // Add padding after the previous field.
+            let padding = (align - (size % align)) % align;
+            field_layout.offsets.insert(id, size + padding);
+            size += padding + layout.size
+        }
+
+        size += (align - (size % align)) % align;
+
+        Layout {
+            size,
+            align,
+            uninhabited,
+            fields: Some(Arc::new(field_layout)),
         }
     }
 
+    /// Returns whether the type is a ZST.
+    /// Shorthand for `self.layout_of(ty).is_zst()`.
     pub fn is_zst(&self, ty: TyId) -> bool {
-        self.layout_of(ty).size == 0
+        self.layout_of(ty).is_zst()
     }
 
+    /// True if the type has no drop code and can be bitwise copied.
     pub fn is_trivial(&self, ty: TyId) -> bool {
-        match self.get_ty(ty) {
+        match self.ty(ty) {
             Ty::Int | Ty::UInt | Ty::Byte | Ty::Float | Ty::Bool => true,
             Ty::Tuple(field_tys) => field_tys.iter().all(|(_, ty)| self.is_trivial(*ty)),
             Ty::Func(_, _) => false,

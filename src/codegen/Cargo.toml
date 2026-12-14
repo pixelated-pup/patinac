@@ -10,7 +10,6 @@ ds.path = "../ds"
 irs.path = "../irs"
 mangle.path = "../mangle"
 # External
-foldhash = "0.2.0"
 bitflags = "2.13.2"
 inkwell = { version = "0.11.0", features = [
     "llvm23-1",

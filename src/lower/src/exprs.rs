@@ -145,7 +145,7 @@ impl LowerInfo<'_, '_, '_> {
                 Place::local(self.lower_local(*var))
             }
             ExprKind::Field { base, field } => {
-                let Ty::Named { fields, .. } = self.ty_ctx.get_ty(self.hir.expr(*base).ty) else {
+                let Ty::Named { fields, .. } = self.ty_ctx.ty(self.hir.expr(*base).ty) else {
                     unreachable!("field access of non-record type")
                 };
                 let id = fields
@@ -296,7 +296,7 @@ impl LowerInfo<'_, '_, '_> {
                 .report(Report::warning(msg), span, self.def().module);
         };
         match lit {
-            &LitExpr::Int(value) => match self.ty_ctx.get_ty(ty) {
+            &LitExpr::Int(value) => match self.ty_ctx.ty(ty) {
                 Ty::Int => {
                     let i = i64::try_from(value).unwrap_or_else(|_| {
                         warn(format!(

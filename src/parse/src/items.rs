@@ -15,7 +15,7 @@ pub enum Item {
     DefItem(DefItem),
 }
 
-impl Parser<'_> {
+impl Parser<'_, '_> {
     pub(crate) fn item(&mut self) -> Result<Item> {
         let public = self.consume_at(TokKind::Pub);
 
