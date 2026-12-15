@@ -93,6 +93,7 @@ fn mangle_ty(pkg: &Package, ty_ctx: &TyContext, ty: TyId, buf: &mut String) {
         Ty::Byte => buf.push('b'),
         Ty::Float => buf.push('f'),
         Ty::Bool => buf.push('l'),
+        Ty::Ptr => buf.push('p'),
         Ty::Tuple(field_tys) => {
             buf.push('T');
             for &field_ty in field_tys.values() {

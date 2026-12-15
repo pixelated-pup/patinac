@@ -45,7 +45,7 @@ impl TyContext {
         }
 
         let layout = match self.ty(ty) {
-            Ty::Int | Ty::UInt | Ty::Float => Layout {
+            Ty::Int | Ty::UInt | Ty::Float | Ty::Ptr => Layout {
                 size: 8,
                 align: 8,
                 uninhabited: false,
@@ -123,7 +123,7 @@ impl TyContext {
     /// True if the type has no drop code and can be bitwise copied.
     pub fn is_trivial(&self, ty: TyId) -> bool {
         match self.ty(ty) {
-            Ty::Int | Ty::UInt | Ty::Byte | Ty::Float | Ty::Bool => true,
+            Ty::Int | Ty::UInt | Ty::Byte | Ty::Float | Ty::Bool | Ty::Ptr => true,
             Ty::Tuple(field_tys) => field_tys.iter().all(|(_, ty)| self.is_trivial(*ty)),
             Ty::Func(_, _) => false,
             Ty::Named { fields, .. } => fields.values().all(|field| self.is_trivial(field.ty)),

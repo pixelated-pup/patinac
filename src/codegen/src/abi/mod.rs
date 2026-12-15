@@ -10,7 +10,7 @@ use inkwell::{
 
 use irs::ty::{Param, Ty, TyContext, TyId};
 
-use crate::{CodegenState, attrs::AttrTarget, config::Target};
+use crate::{CodegenState, attrs::AttrTarget, builder::Builder, config::Target};
 
 /// The signature of a function with full ABI information.
 #[derive(Debug)]
@@ -37,29 +37,29 @@ impl FuncSig {
         }
     }
 
-    pub fn llvm_ty<'ctx>(&self, state: &CodegenState<'_, 'ctx>) -> FunctionType<'ctx> {
+    pub fn llvm_ty<'ctx>(&self, builder: &Builder<'_, 'ctx>) -> FunctionType<'ctx> {
         let indirect_ret = matches!(self.ret.mode, PassMode::Pointer(_));
 
         let param_count = self.params.len() + indirect_ret as usize + self.needs_env as usize;
         let mut param_tys = Vec::with_capacity(param_count);
 
         if indirect_ret {
-            param_tys.push(state.ty_ptr().into());
+            param_tys.push(builder.ty_ptr().into());
         }
 
         let param_ty_iter = self
             .params
             .iter()
-            .filter_map(|param| param.llvm_ty(state).map(BasicMetadataTypeEnum::from));
+            .filter_map(|param| param.llvm_ty(builder).map(BasicMetadataTypeEnum::from));
         param_tys.extend(param_ty_iter);
 
         if self.needs_env {
-            param_tys.push(state.ty_ptr().into());
+            param_tys.push(builder.ty_ptr().into());
         }
 
-        match self.ret.llvm_ty(state) {
+        match self.ret.llvm_ty(builder) {
             Some(ty) => ty.fn_type(&param_tys, false),
-            None => state.ty_void().fn_type(&param_tys, false),
+            None => builder.ty_void().fn_type(&param_tys, false),
         }
     }
 
@@ -120,20 +120,22 @@ struct ParamAbi {
 }
 
 impl ParamAbi {
-    fn llvm_ty<'ctx>(self, state: &CodegenState<'_, 'ctx>) -> Option<BasicTypeEnum<'ctx>> {
+    fn llvm_ty<'ctx>(self, builder: &Builder<'_, 'ctx>) -> Option<BasicTypeEnum<'ctx>> {
         match self.mode {
             PassMode::Ignore => None,
-            PassMode::Direct(_) => match state.ty_ctx.ty(self.ty) {
-                Ty::Int | Ty::UInt => Some(state.ty_i64().into()),
-                Ty::Byte | Ty::Bool => Some(state.ty_i8().into()),
-                Ty::Float => Some(state.ty_double().into()),
+            PassMode::Direct(_) => match builder.ty_ctx.ty(self.ty) {
+                Ty::Int | Ty::UInt => Some(builder.ty_i64().into()),
+                Ty::Byte => Some(builder.ty_i8().into()),
+                Ty::Float => Some(builder.ty_double().into()),
+                Ty::Bool => Some(builder.ty_bool().into()),
+                Ty::Ptr => Some(builder.ty_ptr().into()),
                 Ty::Tuple(_) | Ty::Func(_, _) | Ty::Named { .. } => {
                     panic!("only scalar types can be passed directly")
                 }
                 Ty::Var(_) | Ty::IntVar(_) => panic!("type variable in codegen"),
             },
-            PassMode::Cast(cast, _) => Some(cast.llvm_ty(state)),
-            PassMode::Pointer(_) | PassMode::Stack(_) => Some(state.ty_ptr().into()),
+            PassMode::Cast(cast, _) => Some(cast.llvm_ty(builder)),
+            PassMode::Pointer(_) | PassMode::Stack(_) => Some(builder.ty_ptr().into()),
         }
     }
 }
@@ -195,12 +197,12 @@ impl Cast {
         }
     }
 
-    fn llvm_ty<'ctx>(self, state: &CodegenState<'_, 'ctx>) -> BasicTypeEnum<'ctx> {
+    fn llvm_ty<'ctx>(self, builder: &Builder<'_, 'ctx>) -> BasicTypeEnum<'ctx> {
         match self {
             Self::Pair { reg_a, reg_b, .. } => {
-                let ty_a = reg_a.llvm_ty(state);
-                let ty_b = reg_b.llvm_ty(state);
-                state.ctx.struct_type(&[ty_a, ty_b], false).into()
+                let ty_a = reg_a.llvm_ty(builder);
+                let ty_b = reg_b.llvm_ty(builder);
+                builder.ty_struct(&[ty_a, ty_b]).into()
             }
             Self::Array {
                 reg,
@@ -208,7 +210,7 @@ impl Cast {
                 is_consecutive,
                 ..
             } => {
-                let reg_ty = reg.llvm_ty(state);
+                let reg_ty = reg.llvm_ty(builder);
                 if count == 1 && !is_consecutive {
                     reg_ty
                 } else {
@@ -226,10 +228,10 @@ pub enum RegKind {
 }
 
 impl RegKind {
-    fn llvm_ty<'ctx>(&self, state: &CodegenState<'_, 'ctx>) -> BasicTypeEnum<'ctx> {
+    fn llvm_ty<'ctx>(&self, builder: &Builder<'_, 'ctx>) -> BasicTypeEnum<'ctx> {
         match self {
-            Self::Int => state.ty_i64().into(),
-            Self::Float => state.ty_double().into(),
+            Self::Int => builder.ty_i64().into(),
+            Self::Float => builder.ty_double().into(),
         }
     }
 }

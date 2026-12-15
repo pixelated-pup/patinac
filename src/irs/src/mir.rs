@@ -177,7 +177,7 @@ pub enum Terminator {
         /// Pairs of values and target blocks.
         targets: Vec<(u64, BlockId)>,
         /// The fallback block.
-        otherwise: BlockId,
+        default: BlockId,
     },
     /// Return from the current function. The return value is placed in the first local of the function.
     Return,

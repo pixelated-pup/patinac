@@ -70,7 +70,7 @@ fn param_abi(ty_ctx: &TyContext, ty: TyId, is_ret: bool) -> ParamAbi {
 
 fn classify(ty_ctx: &TyContext, ty: TyId) -> Class {
     match ty_ctx.ty(ty) {
-        Ty::Int | Ty::UInt | Ty::Byte | Ty::Bool => Class::Single(CoreClass::Int),
+        Ty::Int | Ty::UInt | Ty::Byte | Ty::Bool | Ty::Ptr => Class::Single(CoreClass::Int),
         Ty::Float => Class::Single(CoreClass::Sse),
         Ty::Tuple(field_tys) => {
             classify_aggregate(ty_ctx, ty, field_tys.iter().map(|(id, ty)| (id, *ty)))

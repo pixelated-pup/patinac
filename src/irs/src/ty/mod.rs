@@ -38,6 +38,7 @@ pub struct TyContext {
     byte: TyId,
     float: TyId,
     bool: TyId,
+    ptr: TyId,
     unit: TyId,
 }
 
@@ -62,6 +63,7 @@ impl TyContext {
         let byte = init(Ty::Byte);
         let float = init(Ty::Float);
         let bool = init(Ty::Bool);
+        let ptr = init(Ty::Ptr);
         let unit = init(Ty::Tuple(Arena::new()));
 
         Self {
@@ -75,6 +77,7 @@ impl TyContext {
             byte,
             float,
             bool,
+            ptr,
             unit,
         }
     }
@@ -110,6 +113,11 @@ impl TyContext {
     /// Faster than `self.intern_ty(TyKind::Bool)`.
     pub fn bool(&self) -> TyId {
         self.bool
+    }
+
+    /// Faster than `self.intern_ty(TyKind::Ptr)`.
+    pub fn ptr(&self) -> TyId {
+        self.ptr
     }
 
     /// Faster than `self.intern_ty(TyKind::unit())`.
@@ -243,6 +251,8 @@ pub enum Ty {
     Float,
     /// Truth value (`true`/`false`).
     Bool,
+    /// A raw pointer.
+    Ptr,
     /// A heterogenous tuple (compile-time length).
     Tuple(Arena<FieldId, TyId>),
     /// A first-class function value, implemented as a closure.
@@ -311,6 +321,7 @@ impl Display for TyDisplay<'_> {
             Ty::Byte => "Byte".fmt(f),
             Ty::Float => "Float".fmt(f),
             Ty::Bool => "Bool".fmt(f),
+            Ty::Ptr => todo!(),
             Ty::Tuple(elem_tys) => {
                 let tys = elem_tys.iter().map(|(_, id)| id.display(ctx)).join(", ");
                 write!(f, "({tys})")

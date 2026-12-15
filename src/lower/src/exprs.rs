@@ -211,7 +211,7 @@ impl LowerInfo<'_, '_, '_> {
                 self.set_term(Terminator::Switch {
                     scrutinee: lhs.clone(),
                     targets: vec![(1, th_block)],
-                    otherwise: el_block,
+                    default: el_block,
                 });
 
                 let (done_block, cont_block) = match op {
@@ -242,7 +242,7 @@ impl LowerInfo<'_, '_, '_> {
                 self.set_term(Terminator::Switch {
                     scrutinee: cond,
                     targets: vec![(1, th_block)],
-                    otherwise: el_block,
+                    default: el_block,
                 });
 
                 match el {
@@ -372,7 +372,7 @@ impl LowerInfo<'_, '_, '_> {
                 })
                 .chain(iter::once(Param {
                     ty: env_ty,
-                    mutable: false,
+                    mutable: true, // TODO: this being mutable is a hack to ensure it's passed as a pointer. better solution probably needed.
                 }))
                 .collect(),
             ret_ty: self.hir.expr(body).ty,

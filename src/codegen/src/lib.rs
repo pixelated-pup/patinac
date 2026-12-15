@@ -10,50 +10,40 @@
 
 mod abi;
 mod attrs;
+mod builder;
 mod config;
 mod func;
-mod funcs;
 
 use inkwell::{
-    AddressSpace, FloatPredicate, IntPredicate,
-    basic_block::BasicBlock,
-    builder::Builder,
     context::Context,
     llvm_sys::LLVMCallConv,
     module::{Linkage, Module},
     passes::PassBuilderOptions,
-    targets::{
-        FileType, InitializationConfig, Target as LLVMTarget, TargetMachine, TargetMachineOptions,
-    },
-    types::{BasicType, BasicTypeEnum, FloatType, FunctionType, IntType, PointerType, VoidType},
-    values::{
-        BasicMetadataValueEnum, BasicValue, BasicValueEnum, FloatValue, FunctionValue, IntValue,
-        PointerValue,
-    },
+    targets::{FileType, InitializationConfig, Target as LLVMTarget, TargetMachineOptions},
+    values::FunctionValue,
 };
 
 use ds::arena::SideArena;
 use irs::{
     Package,
-    mir::{Func, LocalId, Mir},
-    ty::{DefId, FieldId, Param, Ty, TyContext, TyId},
+    mir::Mir,
+    ty::{DefId, TyContext},
 };
 
 use abi::FuncSig;
 
 pub use config::*;
 
-use crate::func::FuncContext;
+use crate::{builder::Builder, func::FuncContext};
 
 struct CodegenState<'ext, 'ctx> {
     pkg: &'ext Package,
     mir: &'ext Mir,
     ty_ctx: &'ext TyContext,
     ctx: &'ctx Context,
-    builder: Builder<'ctx>,
     module: Module<'ctx>,
     target: Target,
-    funcs: SideArena<DefId, FunctionValue<'ctx>>,
+    funcs: SideArena<DefId, (FunctionValue<'ctx>, FuncSig)>,
 }
 
 /// # Panics
@@ -87,7 +77,6 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
             mir,
             ty_ctx,
             ctx,
-            builder: ctx.create_builder(),
             module: ctx.create_module(&pkg.name),
             target,
             funcs: SideArena::new(),
@@ -97,33 +86,35 @@ impl<'ext, 'ctx> CodegenState<'ext, 'ctx> {
     /// # Panics
     /// Panics if any functions are invalid, or if writing to the output file fails.
     fn emit(&mut self, opt_level: OptLevel, mode: CodegenMode) {
-        let mut func_ctxs = Vec::new();
-
         for def in self.ty_ctx.defs() {
-            let ctx = FuncContext::new(self, def);
-            self.funcs.insert(def, ctx.llvm_func);
-            func_ctxs.push(FuncContext::new(self, def));
+            let def_info = self.ty_ctx.def(def);
+            let name = mangle::func_symbol(self.pkg, self.ty_ctx, def);
+            let func_sig = FuncSig::patina(self.ty_ctx, &def_info.params, def_info.ret_ty, false);
+            let llvm_func = self.add_func(&name, &func_sig, Linkage::Internal);
+            self.funcs.insert(def, (llvm_func, func_sig));
         }
 
+        let builder = Builder::new(self);
+
         if let Some(main) = self.ty_ctx.main() {
-            let i32_ty = self.ctx.i32_type();
-            let ptr_ty = self.ctx.ptr_type(AddressSpace::default());
-            let ty = i32_ty.fn_type(&[i32_ty.into(), ptr_ty.into()], false);
+            let i32 = builder.ty_i32();
+            let ty = i32.fn_type(&[i32.into(), builder.ty_ptr().into()], false);
             let func = self.module.add_function("main", ty, None);
             func.set_call_conventions(LLVMCallConv::LLVMCCallConv as u32);
 
-            self.builder
-                .position_at_end(self.ctx.append_basic_block(func, ""));
-            self.build_call(self.funcs[main], &[]);
-            self.builder
-                .build_return(Some(&i32_ty.const_zero()))
-                .unwrap();
+            builder.position_after(builder.add_block(func));
+
+            let (func, func_sig) = &self.funcs[main];
+            builder.call(*func, Some(func_sig), &[]);
+
+            builder.ret(i32.const_zero());
 
             assert!(func.verify(true));
         }
 
-        for ctx in func_ctxs {
-            ctx.emit_func_body();
+        for def in self.ty_ctx.defs() {
+            let func_ctx = FuncContext::new(self, &builder, def);
+            func_ctx.emit_func_body();
         }
 
         self.module.verify().unwrap();
