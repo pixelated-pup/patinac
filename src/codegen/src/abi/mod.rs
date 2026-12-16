@@ -10,7 +10,10 @@ use inkwell::{
 
 use irs::ty::{Param, Ty, TyContext, TyId};
 
-use crate::{CodegenState, attrs::AttrTarget, builder::Builder, config::Target};
+use crate::{
+    builder::{Builder, attrs::AttrTarget},
+    config::Target,
+};
 
 /// The signature of a function with full ABI information.
 #[derive(Debug)]
@@ -37,7 +40,7 @@ impl FuncSig {
         }
     }
 
-    pub fn llvm_ty<'ctx>(&self, builder: &Builder<'_, 'ctx>) -> FunctionType<'ctx> {
+    pub fn llvm_ty<'ctx>(&self, builder: &Builder<'_, '_, 'ctx>) -> FunctionType<'ctx> {
         let indirect_ret = matches!(self.ret.mode, PassMode::Pointer(_));
 
         let param_count = self.params.len() + indirect_ret as usize + self.needs_env as usize;
@@ -63,27 +66,27 @@ impl FuncSig {
         }
     }
 
-    pub fn apply_attrs<'ctx>(&self, state: &CodegenState<'_, 'ctx>, target: &impl AttrTarget) {
-        let ret_layout = state.ty_ctx.layout_of(self.ret.ty);
+    pub fn apply_attrs<'ctx>(&self, bldr: &Builder<'_, '_, 'ctx>, target: &impl AttrTarget) {
+        let ret_layout = bldr.ty_ctx.layout_of(self.ret.ty);
         if ret_layout.uninhabited {
-            target.add_attr(AttributeLoc::Function, state.noreturn());
+            target.add_attr(AttributeLoc::Function, bldr.noreturn());
         }
-        target.add_attr(AttributeLoc::Function, state.nounwind());
+        target.add_attr(AttributeLoc::Function, bldr.nounwind());
 
         let mut i = 0;
         let mut apply = |attrs: ParamAttrs| {
-            attrs.apply(state, target, AttributeLoc::Param(i));
+            attrs.apply(bldr, target, AttributeLoc::Param(i));
             i += 1;
             i - 1
         };
 
         match self.ret.mode {
-            PassMode::Direct(attrs) => attrs.apply(state, target, AttributeLoc::Return),
+            PassMode::Direct(attrs) => attrs.apply(bldr, target, AttributeLoc::Return),
             PassMode::Pointer(attrs) => {
                 let i = apply(attrs);
-                target.add_attr(AttributeLoc::Param(i), state.align(ret_layout.align));
-                target.add_attr(AttributeLoc::Param(i), state.sret(ret_layout.size));
-                target.add_attr(AttributeLoc::Param(i), state.writeable());
+                target.add_attr(AttributeLoc::Param(i), bldr.align(ret_layout.align));
+                target.add_attr(AttributeLoc::Param(i), bldr.sret(ret_layout.size));
+                target.add_attr(AttributeLoc::Param(i), bldr.writeable());
             }
             _ => {}
         }
@@ -96,14 +99,14 @@ impl FuncSig {
                 }
                 PassMode::Pointer(attrs) => {
                     let i = apply(attrs);
-                    let layout = state.ty_ctx.layout_of(param.ty);
-                    target.add_attr(AttributeLoc::Param(i), state.align(layout.align));
+                    let layout = bldr.ty_ctx.layout_of(param.ty);
+                    target.add_attr(AttributeLoc::Param(i), bldr.align(layout.align));
                 }
                 PassMode::Stack(attrs) => {
                     let i = apply(attrs);
-                    let layout = state.ty_ctx.layout_of(param.ty);
-                    target.add_attr(AttributeLoc::Param(i), state.align(layout.align));
-                    target.add_attr(AttributeLoc::Param(i), state.byval(layout.size));
+                    let layout = bldr.ty_ctx.layout_of(param.ty);
+                    target.add_attr(AttributeLoc::Param(i), bldr.align(layout.align));
+                    target.add_attr(AttributeLoc::Param(i), bldr.byval(layout.size));
                 }
             }
         }
@@ -114,13 +117,13 @@ impl FuncSig {
 #[derive(PartialEq, Eq, Debug, Clone, Copy)]
 struct ParamAbi {
     /// It's Patina type. Primarily used for getting it's layout.
-    ty: TyId,
+    pub ty: TyId,
     /// How it should be passed/returned.
-    mode: PassMode,
+    pub mode: PassMode,
 }
 
 impl ParamAbi {
-    fn llvm_ty<'ctx>(self, builder: &Builder<'_, 'ctx>) -> Option<BasicTypeEnum<'ctx>> {
+    fn llvm_ty<'ctx>(self, builder: &Builder<'_, '_, 'ctx>) -> Option<BasicTypeEnum<'ctx>> {
         match self.mode {
             PassMode::Ignore => None,
             PassMode::Direct(_) => match builder.ty_ctx.ty(self.ty) {
@@ -151,7 +154,7 @@ pub enum PassMode {
     Cast(Cast, ParamAttrs),
     /// Indirectly via a pointer.
     Pointer(ParamAttrs),
-    /// Indirectly via a stack offset. Invalid for return types.
+    /// Indirectly via a stack offset. Invalid for returns.
     Stack(ParamAttrs),
 }
 
@@ -197,7 +200,7 @@ impl Cast {
         }
     }
 
-    fn llvm_ty<'ctx>(self, builder: &Builder<'_, 'ctx>) -> BasicTypeEnum<'ctx> {
+    fn llvm_ty<'ctx>(self, builder: &Builder<'_, '_, 'ctx>) -> BasicTypeEnum<'ctx> {
         match self {
             Self::Pair { reg_a, reg_b, .. } => {
                 let ty_a = reg_a.llvm_ty(builder);
@@ -228,7 +231,7 @@ pub enum RegKind {
 }
 
 impl RegKind {
-    fn llvm_ty<'ctx>(&self, builder: &Builder<'_, 'ctx>) -> BasicTypeEnum<'ctx> {
+    fn llvm_ty<'ctx>(&self, builder: &Builder<'_, '_, 'ctx>) -> BasicTypeEnum<'ctx> {
         match self {
             Self::Int => builder.ty_i64().into(),
             Self::Float => builder.ty_double().into(),
@@ -276,7 +279,7 @@ impl ParamAttrs {
 
     fn apply<'ctx>(
         self,
-        state: &CodegenState<'_, 'ctx>,
+        bldr: &Builder<'_, '_, 'ctx>,
         target: &impl AttrTarget,
         loc: AttributeLoc,
     ) {
@@ -295,13 +298,13 @@ impl ParamAttrs {
                 Self::CapturesNone => todo!(),
                 Self::CapturesAddress => todo!(),
                 Self::CapturesReadOnly => todo!(),
-                Self::NoFree => state.nofree(),
-                Self::NoAlias => state.noalias(),
-                Self::NoUndef => state.noundef(),
-                Self::NonNull => state.nonnull(),
-                Self::ReadOnly => state.readonly(),
-                Self::Writable => state.writeable(),
-                Self::ZeroExt => state.zeroext(),
+                Self::NoFree => bldr.nofree(),
+                Self::NoAlias => bldr.noalias(),
+                Self::NoUndef => bldr.noundef(),
+                Self::NonNull => bldr.nonnull(),
+                Self::ReadOnly => bldr.readonly(),
+                Self::Writable => bldr.writeable(),
+                Self::ZeroExt => bldr.zeroext(),
                 _ => continue,
             };
             target.add_attr(loc, attr);

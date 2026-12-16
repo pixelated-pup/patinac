@@ -15,13 +15,10 @@ use irs::{
 
 use crate::{
     abi::{FuncSig, PassMode},
-    func::{
-        FuncContext,
-        funcs::{runtime, witnesses},
-    },
+    func::FuncContext,
 };
 
-impl<'st, 'ext, 'ctx> FuncContext<'st, '_, 'ext, 'ctx> {
+impl<'st, 'ext, 'ctx> FuncContext<'st, '_, 'ext, '_, 'ctx> {
     fn place_ty(&self, place: &Place) -> TyId {
         match place.accesses.last() {
             Some(access) => access.ty,
@@ -43,7 +40,7 @@ impl<'st, 'ext, 'ctx> FuncContext<'st, '_, 'ext, 'ctx> {
         }
     }
 
-    pub(crate) fn emit_blocks(&mut self) {
+    pub(crate) fn emit_blocks(&self) {
         let mut blocks = SideArena::new();
 
         for block in self.mir_func.blocks.keys() {
@@ -55,7 +52,7 @@ impl<'st, 'ext, 'ctx> FuncContext<'st, '_, 'ext, 'ctx> {
         }
     }
 
-    pub fn emit_block_stmts(&mut self, mir_block: BlockId) -> BasicBlock<'ctx> {
+    pub fn emit_block_stmts(&self, mir_block: BlockId) -> BasicBlock<'ctx> {
         let llvm_block = self.add_block();
         self.bldr.position_after(llvm_block);
 
@@ -66,11 +63,7 @@ impl<'st, 'ext, 'ctx> FuncContext<'st, '_, 'ext, 'ctx> {
         llvm_block
     }
 
-    pub fn emit_block_term(
-        &mut self,
-        blocks: &SideArena<BlockId, BasicBlock<'ctx>>,
-        block: BlockId,
-    ) {
+    pub fn emit_block_term(&self, blocks: &SideArena<BlockId, BasicBlock<'ctx>>, block: BlockId) {
         self.bldr.position_after(blocks[block]);
 
         match self.mir_func.block(block).terminator() {
@@ -105,7 +98,7 @@ impl<'st, 'ext, 'ctx> FuncContext<'st, '_, 'ext, 'ctx> {
         }
     }
 
-    pub(crate) fn emit_stmt(&mut self, stmt: &Stmt) {
+    pub(crate) fn emit_stmt(&self, stmt: &Stmt) {
         match stmt {
             Stmt::Assign { place, expr } => {
                 let ty = self.place_ty(place);
@@ -121,7 +114,7 @@ impl<'st, 'ext, 'ctx> FuncContext<'st, '_, 'ext, 'ctx> {
         }
     }
 
-    fn emit_expr(&mut self, ty: TyId, dst: PointerValue<'ctx>, expr: &Expr) {
+    fn emit_expr(&self, ty: TyId, dst: PointerValue<'ctx>, expr: &Expr) {
         match expr {
             Expr::Val(value) => {
                 let value = self.emit_value(value);
@@ -157,7 +150,7 @@ impl<'st, 'ext, 'ctx> FuncContext<'st, '_, 'ext, 'ctx> {
     }
 
     fn emit_print(&self, value: &Value) {
-        let printf = runtime::printf(self.state, self.bldr);
+        let printf = self.bldr.func_printf();
 
         let ty = self.value_ty(value);
         let format = match self.ty_ctx().ty(ty) {
@@ -202,7 +195,7 @@ impl<'st, 'ext, 'ctx> FuncContext<'st, '_, 'ext, 'ctx> {
         }
     }
 
-    fn emit_infix(&mut self, op: InfixOp, lhs: &Value, rhs: &Value) -> BasicValueEnum<'ctx> {
+    fn emit_infix(&self, op: InfixOp, lhs: &Value, rhs: &Value) -> BasicValueEnum<'ctx> {
         let ty = self.value_ty(lhs);
         let lhs = self.emit_value(lhs);
         let rhs = self.emit_value(rhs);
@@ -282,7 +275,7 @@ impl<'st, 'ext, 'ctx> FuncContext<'st, '_, 'ext, 'ctx> {
         }
     }
 
-    fn emit_prefix(&mut self, op: PrefixOp, arg: &Value) -> BasicValueEnum<'ctx> {
+    fn emit_prefix(&self, op: PrefixOp, arg: &Value) -> BasicValueEnum<'ctx> {
         let ty = self.value_ty(arg);
         let arg = self.emit_value(arg);
         match op {
@@ -296,7 +289,7 @@ impl<'st, 'ext, 'ctx> FuncContext<'st, '_, 'ext, 'ctx> {
         }
     }
 
-    fn emit_call(&mut self, dst: PointerValue<'ctx>, callee: &Callee, args: &[Arg], ret_ty: TyId) {
+    fn emit_call(&self, dst: PointerValue<'ctx>, callee: &Callee, args: &[Arg], ret_ty: TyId) {
         todo!()
         // let mut args: Vec<BasicMetadataValueEnum<'_>> = args
         //     .iter()
@@ -334,13 +327,13 @@ impl<'st, 'ext, 'ctx> FuncContext<'st, '_, 'ext, 'ctx> {
     }
 
     fn emit_call_inner(
-        &mut self,
+        &self,
         callee: &Callee,
         mut args: Vec<BasicMetadataValueEnum<'ctx>>,
     ) -> Option<BasicValueEnum<'ctx>> {
         match callee {
             Callee::Direct(def) => {
-                let (func, sig) = &self.state.funcs[*def];
+                let (func, sig) = &self.funcs[*def];
                 self.bldr.call(*func, Some(sig), &args)
             }
             Callee::Closure(closure) => {
@@ -364,13 +357,13 @@ impl<'st, 'ext, 'ctx> FuncContext<'st, '_, 'ext, 'ctx> {
         }
     }
 
-    fn emit_closure(&mut self, dst: PointerValue<'ctx>, body: DefId, env: &Value) {
+    fn emit_closure(&self, dst: PointerValue<'ctx>, body: DefId, env: &Value) {
         let env_ty = self.value_ty(env);
         let env_layout = self.ty_ctx().layout_of(env_ty);
         let env_ptr = if env_layout.is_zst() {
             self.bldr.const_ptr_null()
         } else {
-            let malloc = runtime::malloc(self.state, self.bldr);
+            let malloc = self.bldr.func_malloc();
             let size = env_layout.size + 16;
             let env_ptr = self
                 .bldr
@@ -378,10 +371,8 @@ impl<'st, 'ext, 'ctx> FuncContext<'st, '_, 'ext, 'ctx> {
                 .unwrap()
                 .into_pointer_value();
 
-            let drop =
-                witnesses::closure_drop(self.state, self.bldr, body, env_ty).as_global_value();
-            let copy =
-                witnesses::closure_copy(self.state, self.bldr, body, env_ty).as_global_value();
+            let drop = self.bldr.closure_drop(body, env_ty).as_global_value();
+            let copy = self.bldr.closure_copy(body, env_ty).as_global_value();
             let env = self.emit_value(env);
 
             self.bldr.store(env_ptr, drop);
@@ -392,23 +383,7 @@ impl<'st, 'ext, 'ctx> FuncContext<'st, '_, 'ext, 'ctx> {
         };
 
         self.bldr.store(dst, env_ptr);
-        let func = self.state.funcs[body].0.as_global_value();
+        let func = self.funcs[body].0.as_global_value();
         self.bldr.store(self.bldr.gep(dst, 8), func);
-    }
-
-    /// Alloca.
-    ///
-    /// Always placed at the very start of the current function.
-    ///
-    /// Should only ever be called when emitting function prologue.
-    /// TODO: Remove?
-    #[deprecated]
-    pub fn build_alloca(&self, local: LocalId) -> PointerValue<'ctx> {
-        let local = self.mir_func.local(local);
-        let name = match local.ident {
-            Some(ident) => &ident.str(),
-            None => "",
-        };
-        self.bldr.alloca(local.ty, name)
     }
 }

@@ -1,45 +1,64 @@
+pub mod attrs;
+mod funcs;
+
 use inkwell::{
     AddressSpace, AtomicOrdering, AtomicRMWBinOp, FloatPredicate, IntPredicate,
     basic_block::BasicBlock,
-    builder::{Builder as LLVMBuilder, BuilderError},
+    builder::Builder as LLVMBuilder,
     context::Context,
     llvm_sys::LLVMCallConv,
     module::{Linkage, Module},
-    passes::PassBuilderOptions,
-    targets::{
-        FileType, InitializationConfig, Target as LLVMTarget, TargetMachine, TargetMachineOptions,
-    },
     types::{
-        BasicType, BasicTypeEnum, FloatType, FunctionType, IntMathType, IntType, PointerType,
-        StructType, VoidType,
+        BasicType, BasicTypeEnum, FloatType, IntMathType, IntType, PointerType, StructType,
+        VoidType,
     },
     values::{
         BasicMetadataValueEnum, BasicValue, BasicValueEnum, FloatValue, FunctionValue,
-        InstructionOpcode, IntMathValue, IntValue, PointerValue,
+        IntMathValue, IntValue, PointerValue,
     },
 };
 
-use ds::arena::SideArena;
 use irs::{
-    mir::{Func, LocalId},
-    ty::{DefId, FieldId, Ty, TyContext, TyId},
+    Package,
+    ty::{FieldId, Ty, TyContext, TyId},
 };
 
-use crate::{CodegenState, abi::FuncSig, func::funcs::witnesses};
+use crate::abi::FuncSig;
 
-pub struct Builder<'ty_ctx, 'ctx> {
+pub struct Builder<'ext, 'module, 'ctx> {
     ctx: &'ctx Context,
-    pub ty_ctx: &'ty_ctx TyContext,
+    pkg: &'ext Package,
+    pub ty_ctx: &'ext TyContext,
+    pub module: &'module Module<'ctx>,
     builder: LLVMBuilder<'ctx>,
 }
 
-impl<'ty_ctx, 'ctx> Builder<'ty_ctx, 'ctx> {
-    pub fn new(state: &CodegenState<'ty_ctx, 'ctx>) -> Self {
+impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
+    pub fn new(
+        pkg: &'ext Package,
+        ty_ctx: &'ext TyContext,
+        ctx: &'ctx Context,
+        module: &'module Module<'ctx>,
+    ) -> Self {
         Self {
-            ctx: state.ctx,
-            ty_ctx: state.ty_ctx,
-            builder: state.ctx.create_builder(),
+            ctx,
+            pkg,
+            ty_ctx,
+            module,
+            builder: ctx.create_builder(),
         }
+    }
+
+    #[expect(clippy::as_conversions, reason = "accessing enum discriminant")]
+    pub fn add_func(&self, name: &str, sig: &FuncSig, linkage: Linkage) -> FunctionValue<'ctx> {
+        let func = self
+            .module
+            .add_function(name, sig.llvm_ty(self), Some(linkage));
+        func.set_call_conventions(LLVMCallConv::LLVMCCallConv as u32);
+        // TODO: Want to be able to set this, but closure equality currently relies on comparing their function pointers.
+        // func.as_global_value().set_unnamed_addr(true);
+        sig.apply_attrs(self, &func);
+        func
     }
 
     /* BLOCKS */
@@ -352,25 +371,9 @@ impl<'ty_ctx, 'ctx> Builder<'ty_ctx, 'ctx> {
     /* MEMORY ACCESS */
 
     /// Alloca.
-    ///
-    /// Always placed at the very start of the current function.
-    ///
-    /// Should only ever be called when emitting function prologue.
-    /// TODO: Remove?
-    #[deprecated]
     pub fn alloca(&self, ty: TyId, name: &str) -> PointerValue<'ctx> {
-        let prev_block = self.curr_block();
-        let head_block = self.curr_function().get_first_basic_block().unwrap();
-
-        if let Some(first_instr) = head_block.get_first_instruction() {
-            self.builder.position_before(&first_instr);
-        } else {
-            self.position_after(head_block);
-        }
-
         let layout = self.ty_ctx.layout_of(ty);
         let ty = self.ty_i8().array_type(layout.size);
-
         // TODO: Use b8 instead of i8?
         let result = self.builder.build_alloca(ty, name).unwrap();
         result
@@ -378,9 +381,6 @@ impl<'ty_ctx, 'ctx> Builder<'ty_ctx, 'ctx> {
             .unwrap()
             .set_alignment(layout.align)
             .unwrap();
-
-        self.builder.position_at_end(prev_block);
-
         result
     }
 
@@ -609,7 +609,7 @@ impl<'ty_ctx, 'ctx> Builder<'ty_ctx, 'ctx> {
     ) -> Option<BasicValueEnum<'ctx>> {
         let call = self.builder.build_direct_call(func, args, "").unwrap();
         if let Some(sig) = sig {
-            sig.apply_attrs(self.state, &call);
+            sig.apply_attrs(self, &call);
         }
         call.set_call_convention(LLVMCallConv::LLVMCCallConv as u32);
         call.try_as_basic_value().basic()
@@ -625,7 +625,7 @@ impl<'ty_ctx, 'ctx> Builder<'ty_ctx, 'ctx> {
         let ty = sig.llvm_ty(self);
         let call = self.builder.build_indirect_call(ty, ptr, args, "").unwrap();
         call.set_call_convention(LLVMCallConv::LLVMFastCallConv as u32);
-        sig.apply_attrs(self.state, &call);
+        sig.apply_attrs(self, &call);
         call.try_as_basic_value().basic()
     }
 
@@ -670,12 +670,12 @@ impl<'ty_ctx, 'ctx> Builder<'ty_ctx, 'ctx> {
 
     pub fn copy(&self, ty: TyId, dst: PointerValue<'ctx>, src: PointerValue<'ctx>) {
         match self.ty_ctx.ty(ty) {
-            Ty::Int | Ty::UInt | Ty::Byte | Ty::Bool | Ty::Float => {
+            Ty::Int | Ty::UInt | Ty::Byte | Ty::Bool | Ty::Float | Ty::Ptr => {
                 let value = self.read(ty, src);
                 self.write(ty, dst, value);
             }
             Ty::Tuple(field_tys) => {
-                let func = witnesses::fields_copy(_, self, ty, field_tys);
+                let func = self.fields_copy(ty, field_tys);
                 self.call(func, &[dst.into(), src.into()]);
             }
             Ty::Func(_, _) => {
@@ -708,7 +708,7 @@ impl<'ty_ctx, 'ctx> Builder<'ty_ctx, 'ctx> {
                 //     .unwrap();
             }
             Ty::Named { fields, .. } => {
-                let func = witnesses::fields_copy(_, self, ty, fields.iter());
+                let func = self.fields_copy(ty, fields.iter());
                 self.call(func, &[dst.into(), src.into()]);
             }
             Ty::Var(_) | Ty::IntVar(_) => panic!("ICE: Type variable in codegen"),
@@ -717,9 +717,9 @@ impl<'ty_ctx, 'ctx> Builder<'ty_ctx, 'ctx> {
 
     pub fn drop(&self, ty: TyId, place: PointerValue<'ctx>) {
         match self.ty_ctx.ty(ty) {
-            Ty::Int | Ty::UInt | Ty::Byte | Ty::Float | Ty::Bool => {} // Trivial types.
+            Ty::Int | Ty::UInt | Ty::Byte | Ty::Float | Ty::Bool | Ty::Ptr => {} // Trivial types.
             Ty::Tuple(field_tys) => {
-                let func = witnesses::fields_drop(_, self, ty, field_tys);
+                let func = self.fields_drop(ty, field_tys);
                 self.call(func, &[place.into()]);
             }
             Ty::Func(_, _) => {
@@ -750,7 +750,7 @@ impl<'ty_ctx, 'ctx> Builder<'ty_ctx, 'ctx> {
                 //     .unwrap();
             }
             Ty::Named { fields, .. } => {
-                let func = witnesses::fields_drop(_, self, ty, fields.values());
+                let func = self.fields_drop(ty, fields.values());
                 self.call(func, &[place.into()]);
             }
             Ty::Var(_) | Ty::IntVar(_) => panic!("ICE: Type variable in codegen"),
@@ -767,13 +767,18 @@ impl<'ty_ctx, 'ctx> Builder<'ty_ctx, 'ctx> {
             Ty::Int | Ty::UInt | Ty::Byte | Ty::Bool => {
                 self.cmp_int(IntPredicate::EQ, lhs.into_int_value(), rhs.into_int_value())
             }
+            Ty::Ptr => self.cmp_int(
+                IntPredicate::EQ,
+                lhs.into_pointer_value(),
+                rhs.into_pointer_value(),
+            ),
             Ty::Float => self.cmp_float(
                 FloatPredicate::OEQ,
                 lhs.into_float_value(),
                 rhs.into_float_value(),
             ),
             Ty::Tuple(field_tys) => {
-                let func = witnesses::fields_equals(_, self, ty, field_tys);
+                let func = self.fields_equals(ty, field_tys);
                 self.call(func, &[lhs.into(), rhs.into()])
                     .unwrap()
                     .into_int_value()
@@ -789,7 +794,7 @@ impl<'ty_ctx, 'ctx> Builder<'ty_ctx, 'ctx> {
                 self.cmp_int(IntPredicate::EQ, lhs_func, rhs_func)
             }
             Ty::Named { fields, .. } => {
-                let func = witnesses::fields_equals(_, ty, fields.values());
+                let func = self.fields_equals(ty, fields.values());
                 self.call(func, &[lhs.into(), rhs.into()])
                     .unwrap()
                     .into_int_value()
@@ -809,7 +814,7 @@ impl<'ty_ctx, 'ctx> Builder<'ty_ctx, 'ctx> {
 
     pub fn panic(&self, msg: &str) {
         let msg = self.global_string(msg);
-        let panic = self.panic();
+        let panic = self.func_panic();
         self.call(panic, &[msg.into()]);
         self.unreachable();
     }
@@ -820,7 +825,7 @@ impl<'ty_ctx, 'ctx> Builder<'ty_ctx, 'ctx> {
         if layout.is_zst() {
             self.const_ptr_dangling(ty)
         } else {
-            let malloc = self.malloc();
+            let malloc = self.func_malloc();
             self.call(malloc, &[self.const_u64(layout.size.into()).into()])
                 .unwrap()
                 .into_pointer_value()

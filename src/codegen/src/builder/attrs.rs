@@ -3,7 +3,7 @@ use inkwell::{
     values::{CallSiteValue, FunctionValue},
 };
 
-use crate::CodegenState;
+use crate::builder::Builder;
 
 pub trait AttrTarget {
     fn add_attr(&self, loc: AttributeLoc, attr: Attribute);
@@ -43,7 +43,7 @@ pub enum AllocKind {
     Aligned = 1 << 5,
 }
 
-impl<'ctx> CodegenState<'_, 'ctx> {
+impl<'ctx> Builder<'_, '_, 'ctx> {
     simple_attrs! {
         nofree
         noalias

@@ -82,8 +82,8 @@ impl Func {
     }
 
     /// Returns the information for the given variable.
-    pub fn local(&self, id: LocalId) -> &Local {
-        &self.locals[id]
+    pub fn local(&self, id: LocalId) -> Local {
+        self.locals[id]
     }
 
     /// Adds a temporary variable of the provided type (immutable, no name).
@@ -125,7 +125,7 @@ new_id_type! {
 }
 
 /// Information for a local variable.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Local {
     /// The name of the variable, if there is one (`None` for e.g. temporaries).
     pub ident: Option<Ident>,
