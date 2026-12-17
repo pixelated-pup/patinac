@@ -717,31 +717,9 @@ impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
                 self.call(func, Some(sig), &[place.into()]);
             }
             Ty::Func(_, _) => {
-                // TODO: Rewrite
-                let env = self.load(self.ty_ptr(), place);
-                todo!("rewrite");
-
-                // if env != null {
-                //     let drop = *env;
-                //     drop(place);
-                // }
-
-                // let drop_func = self
-                //     .builder
-                //     .build_struct_gep(self.ty_closure(), place, 2, "")
-                //     .unwrap();
-                // let drop_func = self
-                //     .builder
-                //     .build_load(self.ty_ptr(), drop_func, "")
-                //     .unwrap();
-                // self.builder
-                //     .build_indirect_call(
-                //         self.drop_func_ty(),
-                //         drop_func.into_pointer_value(),
-                //         &[place.into()],
-                //         "",
-                //     )
-                //     .unwrap();
+                let func = self.closure_drop();
+                let sig = Self::drop_func_sig(self.ty_ctx);
+                self.call(func, Some(sig), &[place.into()]);
             }
             Ty::Named { fields, .. } => {
                 let func = self.fields_drop(ty, fields.iter().map(|(f, i)| (f, i.ty)));
