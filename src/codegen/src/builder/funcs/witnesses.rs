@@ -1,7 +1,10 @@
 use std::sync::OnceLock;
 
 use ident::Ident;
-use inkwell::values::{FunctionValue, PointerValue};
+use inkwell::{
+    AtomicOrdering, AtomicRMWBinOp, IntPredicate,
+    values::{FunctionValue, PointerValue},
+};
 
 use irs::ty::{DefId, FieldId, Param, TyContext, TyId};
 
@@ -129,12 +132,17 @@ impl<'ctx> Builder<'_, '_, 'ctx> {
         )
     }
 
-    pub fn closure_drop(&self, body: DefId, env_ty: TyId) -> FunctionValue<'ctx> {
+    pub fn closure_drop(&self) -> FunctionValue<'ctx> {
         self.func(
-            &mangle::nested_item_symbol(self.pkg, self.ty_ctx, body, Ident::new("_drop")),
+            "_PNR4_ptn12closure_drop",
             Self::drop_func_sig(self.ty_ctx),
-            |_, [closure], [entry_block]| {
+            |_, [closure], [entry_block, decr_block, free_block, ret_block]| {
                 self.position_after(entry_block);
+                let env = self.load(self.ty_ptr(), closure).into_pointer_value();
+                let is_null = self.cmp_int(IntPredicate::EQ, env, self.const_ptr_null());
+                self.br_cond(is_null, ret_block, decr_block);
+
+                self.position_after(decr_block);
 
                 todo!("Rewrite");
                 // Get the environment.
@@ -142,38 +150,33 @@ impl<'ctx> Builder<'_, '_, 'ctx> {
                 // self.drop(env_ty, env.into_pointer_value());
                 // self.call(self.func_free(), None, &[env.into()]);
 
+                self.position_after(ret_block);
                 self.ret_void();
             },
         )
     }
 
-    pub fn closure_copy(&self, body: DefId, env_ty: TyId) -> FunctionValue<'ctx> {
+    pub fn closure_copy(&self) -> FunctionValue<'ctx> {
         self.func(
-            &mangle::nested_item_symbol(self.pkg, self.ty_ctx, body, Ident::new("_copy")),
+            "_PNR4_ptn12closure_copy",
             Self::copy_func_sig(self.ty_ctx),
-            |_, [dst, src]: [PointerValue<'ctx>; _], [entry_block]| {
+            |_, [dst, src]: [PointerValue<'ctx>; _], [entry_block, incr_block, ret_block]| {
                 self.position_after(entry_block);
+                self.memcpy(dst, src, 16, 8);
+                let env = self.load(self.ty_ptr(), src).into_pointer_value();
+                let is_null = self.cmp_int(IntPredicate::EQ, env, self.const_ptr_null());
+                self.br_cond(is_null, ret_block, incr_block);
 
-                todo!("Rewrite");
-                // let ty = bldr.ty_closure();
+                self.position_after(incr_block);
+                self.atomicrmw(
+                    AtomicRMWBinOp::Add,
+                    env,
+                    self.const_i64(1),
+                    AtomicOrdering::Monotonic,
+                );
+                self.br(ret_block);
 
-                // // Copy the source into the destination as-is.
-                // let size = ty.size_of().unwrap();
-                // bldr.memcpy(dst, 8, src, 8, size).unwrap();
-
-                // // Allocate the new environment.
-                // let dst_env = bldr.malloc(env_ty);
-
-                // // Get the source environment.
-                // let src_env = bldr.load(bldr.ty_ptr(), src);
-
-                // // Copy the environment.
-                // bldr.copy(env_ty, dst_env, src_env);
-
-                // // Store the new environment.
-                // let env_ptr = bldr.struct_gep(ty, dst, 1, "").unwrap();
-                // bldr.store(env_ptr, dst_env);
-
+                self.position_after(ret_block);
                 self.ret_void();
             },
         )

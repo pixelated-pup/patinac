@@ -368,19 +368,22 @@ impl<'st, 'ext, 'ctx> FuncContext<'st, '_, 'ext, '_, 'ctx> {
         let env_ptr = if env_layout.is_zst() {
             self.bldr.const_ptr_null()
         } else {
-            let env_ptr = self.bldr.malloc(24 + env_layout.size, 8);
+            let env_ptr = self.bldr.malloc(16 + env_layout.size, 8);
 
             // RC
             self.bldr.store(env_ptr, self.bldr.const_i64(0));
             // Drop function
-            let drop = self.bldr.closure_drop(body, env_ty).as_global_value();
+            let Ty::Tuple(field_tys) = self.ty_ctx().ty(env_ty) else {
+                panic!("invalid environment type");
+            };
+            let drop = self
+                .bldr
+                .fields_drop(env_ty, field_tys.iter().map(|(f, ty)| (f, *ty)))
+                .as_global_value();
             self.bldr.store(self.bldr.gep(env_ptr, 8), drop);
-            // Copy function
-            let copy = self.bldr.closure_copy(body, env_ty).as_global_value();
-            self.bldr.store(self.bldr.gep(env_ptr, 16), copy);
             // Environment
             let env = self.emit_value(env);
-            self.bldr.write(env_ty, self.bldr.gep(env_ptr, 24), env);
+            self.bldr.write(env_ty, self.bldr.gep(env_ptr, 16), env);
 
             env_ptr
         };

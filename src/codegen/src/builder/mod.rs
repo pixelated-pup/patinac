@@ -28,7 +28,7 @@ use irs::{
     ty::{FieldId, Ty, TyContext, TyId},
 };
 
-use crate::abi::{Cast, FuncSig};
+use crate::abi::FuncSig;
 
 pub struct Builder<'ext, 'module, 'ctx> {
     ctx: &'ctx Context,
@@ -120,7 +120,7 @@ impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
 
     pub fn ty_closure(&self) -> BasicTypeEnum<'ctx> {
         self.ty_struct(&[
-            // RC, Drop, Copy, Environment. Null if no captures.
+            // RC, Drop, Environment. Null if no captures.
             self.ty_ptr().into(),
             // Function.
             self.ty_ptr().into(),
@@ -404,7 +404,10 @@ impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
         self.builder.build_store(dst, value).unwrap();
     }
 
-    // fence??
+    pub fn fence(&self, ordering: AtomicOrdering) {
+        self.builder.build_fence(ordering, false, "").unwrap();
+    }
+
     // cmpxchg?
 
     pub fn atomicrmw(
@@ -692,33 +695,9 @@ impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
                 self.call(func, Some(sig), &[dst.into(), src.into()]);
             }
             Ty::Func(_, _) => {
-                // TODO: Rewrite
-                let env = self.load(self.ty_ptr(), src);
-                todo!("rewrite");
-
-                // if env != null {
-                //     let copy = *gep(env, 8);
-                //     copy(dst, src);
-                // } else {
-                //     memcpy(...)
-                // }
-
-                // let copy_func = self
-                //     .builder
-                //     .build_struct_gep(self.ty_closure(), src, 3, "")
-                //     .unwrap();
-                // let copy_func = self
-                //     .builder
-                //     .build_load(self.ty_ptr(), copy_func, "")
-                //     .unwrap();
-                // self.builder
-                //     .build_indirect_call(
-                //         self.copy_func_ty(),
-                //         copy_func.into_pointer_value(),
-                //         &[dst.into(), src.into()],
-                //         "",
-                //     )
-                //     .unwrap();
+                let func = self.closure_copy();
+                let sig = Self::copy_func_sig(self.ty_ctx);
+                self.call(func, Some(sig), &[dst.into(), src.into()]);
             }
             Ty::Named { fields, .. } => {
                 let func = self.fields_copy(ty, fields.iter().map(|(f, i)| (f, i.ty)));
