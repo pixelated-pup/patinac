@@ -9,7 +9,7 @@ use irs::{
 
 use crate::{ErrorKind, ResolveInfo};
 
-impl ResolveInfo<'_, '_> {
+impl ResolveInfo<'_, '_, '_> {
     pub fn resolve_expr(&mut self, expr: &ast::Expr) -> Result<ExprId> {
         let new_expr = match &expr.kind {
             ExprKind::Var(path) => match self.scopes.resolve_var(path.as_slice()) {
@@ -135,7 +135,7 @@ impl ResolveInfo<'_, '_> {
                             ..info
                         });
                         self.scopes.add_var(info.ident.ident, rebinding);
-                        (capture, rebinding)
+                        capture
                     })
                     .collect();
 
@@ -149,8 +149,8 @@ impl ResolveInfo<'_, '_> {
 
                 hir::ExprKind::Lambda {
                     params: params?,
-                    body: body?,
                     captures,
+                    body: body?,
                 }
             }
             ExprKind::If { cond, th, el } => {
@@ -171,7 +171,8 @@ impl ResolveInfo<'_, '_> {
                 let iter = self.resolve_expr(iter);
 
                 self.scopes.push_scope();
-                let id = self.resolve_pat(pat, false, None);
+                let ty = self.ty_ctx.fresh_var();
+                let id = self.resolve_pat(pat, false, ty);
                 let body = self.resolve_block_expr(body);
                 self.scopes.pop_scope();
 
@@ -189,7 +190,12 @@ impl ResolveInfo<'_, '_> {
             ExprKind::Print(expr) => hir::ExprKind::Print(self.resolve_expr(expr)?),
         };
 
-        Ok(self.hir.add_expr(new_expr, expr.span))
+        Ok(self.hir.add_expr(
+            new_expr,
+            self.ty_ctx.fresh_var(),
+            expr.span,
+            self.scopes.module(),
+        ))
     }
 
     fn resolve_exprs(&mut self, exprs: &[ast::Expr]) -> Result<Vec<ExprId>> {
@@ -269,7 +275,7 @@ impl ResolveInfo<'_, '_> {
             ExprKind::Var(path) => {
                 // Unbound variables are either parameters, which don't need capturing, or actually unbound, which will produce an error anyway.
                 if let Ok(id) = self.scopes.resolve_var(path.as_slice())
-                    && !self.hir.var(id).global
+                    && self.hir.var(id).global_id.is_none()
                 {
                     captures.insert(id);
                 }

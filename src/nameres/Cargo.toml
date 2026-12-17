@@ -6,11 +6,12 @@ edition = "2024"
 [dependencies]
 # Internal
 ident.path = "../ident"
+ds.path = "../ds"
 errors.path = "../errors"
 irs.path = "../irs"
 # External
 foldhash = "0.2.0"
-itertools = "0.15.0"
+itertools = "0.16.0"
 
 [lints]
 workspace = true

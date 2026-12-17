@@ -7,13 +7,14 @@ mod scope;
 use std::range::Range;
 
 use itertools::Itertools;
-use slotmap::SecondaryMap;
 
+use ds::arena::SideArena;
 use errors::{ErrorHandler, HandledError, Result, TryCollectEager as _};
 use irs::{
     ModuleId, Package,
     ast::{self, Ast, Binding, Import, Pat, PatKind, TyItem, TyItemKind, TyKind},
-    hir::{self, Field, Hir, Param, TyId, Var, VarId},
+    hir::{self, Hir, Var, VarId},
+    ty::{self, DefId, Field, Param, Parent, TyContext, TyId},
 };
 
 use crate::{
@@ -21,10 +22,11 @@ use crate::{
     scope::{ScopeInfo, Visibility},
 };
 
-struct ResolveInfo<'pkg, 'hdl> {
+struct ResolveInfo<'ty_ctx, 'pkg, 'hdl> {
     package: &'pkg Package,
-    asts: &'pkg SecondaryMap<ModuleId, Ast>,
+    asts: &'pkg SideArena<ModuleId, Ast>,
     handler: &'hdl ErrorHandler<'hdl>,
+    ty_ctx: &'ty_ctx mut TyContext,
     hir: Hir,
     scopes: ScopeInfo<'pkg>,
 }
@@ -35,22 +37,24 @@ struct ResolveInfo<'pkg, 'hdl> {
 /// Returns an error if there are any unbound variables, undefined types, or multiple items with the same name.
 pub fn resolve(
     package: &Package,
-    asts: &SecondaryMap<ModuleId, Ast>,
+    asts: &SideArena<ModuleId, Ast>,
     handler: &ErrorHandler,
+    ty_ctx: &mut TyContext,
 ) -> Result<Hir> {
     let mut info = ResolveInfo {
         package,
         asts,
         handler,
+        ty_ctx,
         hir: Hir::default(),
         scopes: ScopeInfo::new(package),
     };
-    info.resolve_module(package.root(), true);
+    info.resolve_module(package.root, true);
     info.handler.checked(info.hir)
 }
 
-impl ResolveInfo<'_, '_> {
-    fn populate_scope(&mut self, module: ModuleID, is_root: bool) {
+impl ResolveInfo<'_, '_, '_> {
+    fn collect_items(&mut self, module: ModuleId, is_root: bool) {
         for &child in &self.package.get(module).children {
             self.resolve_module(child, false);
         }
@@ -61,7 +65,7 @@ impl ResolveInfo<'_, '_> {
 
         let mut ty_ids = Vec::new();
         for ty in &ast.ty_items {
-            let id = self.hir.fresh_var();
+            let id = self.ty_ctx.fresh_var();
             let vis = if ty.public {
                 Visibility::Public
             } else {
@@ -78,10 +82,25 @@ impl ResolveInfo<'_, '_> {
 
         let mut def_ids = Vec::new();
         for impl_ in &ast.impls {
+            let Ok(ty) = self.resolve_ty(&impl_.ty) else {
+                continue;
+            };
             for def in &impl_.defs {
-                let Ok(ty) = self.resolve_ty(&impl_.ty) else {
+                let (params, ret_ty) = match def.kind {
+                    ast::DefKind::Const { ty, val } => (Vec::new(), self.resolve_ty(&ty)),
+                    ast::DefKind::Func { params, ret_ty, .. } => todo!(),
+                };
+                let Ok(ret_ty) = ret_ty else {
                     continue;
                 };
+                let def_id = self.ty_ctx.add_def(ty::DefInfo {
+                    ident: def.ident.ident,
+                    module,
+                    parent: Some(Parent::Impl(ty)),
+                    params,
+                    ret_ty,
+                    is_c_abi: false,
+                });
                 let id = self.hir.add_var(Var {
                     ident: def.ident,
                     mutable: false,
@@ -127,11 +146,11 @@ impl ResolveInfo<'_, '_> {
             def_ids.push((def, id));
         }
 
-        for Import(path, span) in &ast.imports {
-            if let Err(e) = self.scopes.import(path.as_slice()) {
-                self.err(e, *span);
-            }
-        }
+        // for Import(path, span) in &ast.imports {
+        //     if let Err(e) = self.scopes.import(path.as_slice()) {
+        //         self.err(e, *span);
+        //     }
+        // }
     }
 
     fn resolve_module(&mut self, module: ModuleId, is_root: bool) {
@@ -194,6 +213,18 @@ impl ResolveInfo<'_, '_> {
             }
         }
         for def in &ast.defs {
+            let (params, ret_ty) = match def.kind {
+                ast::DefKind::Const { ty, val } => (Vec::new(), self.resolve_ty(&ty)),
+                ast::DefKind::Func { params, ret_ty, .. } => todo!(),
+            };
+            let id = self.ty_ctx.add_def(ty::DefInfo {
+                ident: def.ident.ident,
+                module,
+                parent: None,
+                params: (),
+                ret_ty: (),
+                is_c_abi: false,
+            });
             let id = self.hir.add_var(Var {
                 ident: def.ident,
                 mutable: false,
@@ -250,42 +281,37 @@ impl ResolveInfo<'_, '_> {
             todo!("Generics")
         }
 
-        // let id = self
-        //     .scopes
-        //     .resolve_ty(PathSlice::single(item.ident.ident))
-        //     .expect("all items should have already been inserted into the scope");
-
         match &item.kind {
             TyItemKind::Record(old_fields) => {
                 let mut fields = Vec::new();
+                for dup in old_fields.iter().duplicates_by(|field| field.ident.ident) {
+                    self.err(ErrorKind::DupFields(dup.ident.ident), dup.ident.span);
+                }
                 for old_field in old_fields {
                     let Ok(ty) = self.resolve_ty(&old_field.ty) else {
                         continue;
                     };
                     let field = Field {
-                        ident: old_field.ident,
+                        ident: old_field.ident.ident,
                         ty,
                     };
                     fields.push(field);
                 }
-                for dup in fields.iter().duplicates_by(|field| field.ident.ident) {
-                    self.err(ErrorKind::DupFields(dup.ident.ident), dup.ident.span);
-                }
 
-                let constructor_ty = hir::Ty::Func(
+                let ctor_ty = ty::Ty::Func(
                     fields
                         .iter()
                         .map(|field| Param {
                             ty: field.ty.clone(),
                             mutable: false,
-                            span: field.ident.span,
                         })
                         .collect(),
-                    Box::new(hir::Ty::Named(id)),
+                    id,
                 );
                 let ctor = self.hir.add_var(Var {
                     ident: item.ident,
                     mutable: false,
+                    ty: self.ty_ctx.intern_ty(ctor_ty),
                     global: true,
                     module: self.scopes.module(),
                 });
@@ -294,7 +320,6 @@ impl ResolveInfo<'_, '_> {
                 } else {
                     Visibility::Public
                 };
-                self.hir.add_var_ty(ctor, constructor_ty);
                 self.scopes.add_def(ctor_vis, item.ident.ident, ctor);
 
                 self.hir.fulfill_ty(
@@ -325,7 +350,7 @@ impl ResolveInfo<'_, '_> {
     //     }
     // }
 
-    fn resolve_def_item(&mut self, def: &ast::DefItem, id: VarId) -> Result<hir::DefItem> {
+    fn resolve_def_item(&mut self, def: &ast::DefItem, id: DefId) -> Result<hir::DefItem> {
         if !def.generics.is_empty() {
             todo!("Generics")
         }
@@ -336,11 +361,7 @@ impl ResolveInfo<'_, '_> {
                 let ty = self.resolve_ty(ty)?;
                 self.hir.add_var_ty(id, ty);
 
-                Ok(hir::DefItem {
-                    module: self.scopes.module(),
-                    var: id,
-                    kind: hir::DefKind::Const(val?),
-                })
+                Ok(hir::DefItem::Const(val?))
             }
             ast::DefKind::Func {
                 self_param,
@@ -358,12 +379,12 @@ impl ResolveInfo<'_, '_> {
                     // let id = self.resolve_pat(
                     //     &ast::PatKind::Ident(Ident::new("self")).span((span.end - 4)..span.end),
                     //     mutable,
-                    //     Some(hir::Ty::Named(ty)),
+                    //     Some(ty::Ty::Named(ty)),
                     // );
                     // Ok((
                     //     id,
                     //     Param {
-                    //         ty: hir::Ty::Named(ty),
+                    //         ty: ty::Ty::Named(ty),
                     //         mutable,
                     //         span,
                     //     },
@@ -393,15 +414,11 @@ impl ResolveInfo<'_, '_> {
                 let (params, param_tys) = params?;
 
                 self.hir
-                    .add_var_ty(id, hir::Ty::Func(param_tys, Box::new(ret_ty)));
+                    .add_var_ty(id, ty::Ty::Func(param_tys, Box::new(ret_ty)));
 
-                Ok(hir::DefItem {
-                    module: self.scopes.module(),
-                    var: id,
-                    kind: hir::DefKind::Func {
-                        params,
-                        body: body?,
-                    },
+                Ok(hir::DefItem::Func {
+                    params,
+                    body: body?,
                 })
             }
         }
@@ -415,10 +432,10 @@ impl ResolveInfo<'_, '_> {
         Ok(self.resolve_pat(&binding.pat, binding.mutable, ty))
     }
 
-    fn resolve_ty(&mut self, ty: &ast::Ty) -> Result<hir::TyId> {
+    fn resolve_ty(&mut self, ty: &ast::Ty) -> Result<TyId> {
         match &ty.kind {
             TyKind::Tuple(tys) => {
-                let ty = hir::Ty::Tuple(self.resolve_tys(tys)?);
+                let ty = ty::Ty::Tuple(self.resolve_tys(tys)?);
                 Ok(self.hir.intern_ty(ty))
             }
             TyKind::Func(params, ret_ty) => {
@@ -432,7 +449,7 @@ impl ResolveInfo<'_, '_> {
                     })
                     .try_collect_eager();
                 let ret_ty = self.resolve_ty(ret_ty)?;
-                Ok(self.hir.intern_ty(hir::Ty::Func(params?, ret_ty)))
+                Ok(self.hir.intern_ty(ty::Ty::Func(params?, ret_ty)))
             }
             TyKind::Named(path, args) => {
                 if !args.is_empty() {
@@ -440,11 +457,11 @@ impl ResolveInfo<'_, '_> {
                 }
 
                 let prim_ty = match &*path.last().str() {
-                    "Int" => Some(hir::Ty::Int),
-                    "UInt" => Some(hir::Ty::UInt),
-                    "Byte" => Some(hir::Ty::Byte),
-                    "Bool" => Some(hir::Ty::Bool),
-                    "Float" => Some(hir::Ty::Float),
+                    "Int" => Some(ty::Ty::Int),
+                    "UInt" => Some(ty::Ty::UInt),
+                    "Byte" => Some(ty::Ty::Byte),
+                    "Bool" => Some(ty::Ty::Bool),
+                    "Float" => Some(ty::Ty::Float),
                     _ => None,
                 };
 
@@ -459,11 +476,11 @@ impl ResolveInfo<'_, '_> {
         }
     }
 
-    fn resolve_tys(&mut self, tys: &[ast::Ty]) -> Result<Vec<hir::TyId>> {
+    fn resolve_tys(&mut self, tys: &[ast::Ty]) -> Result<Vec<TyId>> {
         tys.iter().map(|ty| self.resolve_ty(ty)).try_collect_eager()
     }
 
-    fn resolve_pat(&mut self, pat: &Pat, mutable: bool, ty: hir::TyId) -> VarId {
+    fn resolve_pat(&mut self, pat: &Pat, mutable: bool, ty: TyId) -> VarId {
         match pat.kind {
             PatKind::Ident(ident) => {
                 let id = self.hir.add_var(Var {

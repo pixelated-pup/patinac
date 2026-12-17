@@ -8,7 +8,7 @@ use ds::arena::SideArena;
 
 use errors::ErrorHandler;
 use irs::{
-    hir::{DefKind, ExprId, Hir, VarId},
+    hir::{DefItem, ExprId, Hir, VarId},
     mir::{self, Block, BlockId, FieldAccess, Func, Local, LocalId, Mir, Place, Terminator, Value},
     ty::{DefId, DefInfo, FieldId, Ty, TyContext, TyId},
 };
@@ -47,9 +47,9 @@ fn lower_item(
     mir: &mut Mir,
     def: DefId,
 ) -> Func {
-    match &hir.def(def).kind {
-        DefKind::Const(expr) => lower_const(hir, ty_ctx, handler, mir, def, *expr),
-        DefKind::Func { params, body } => lower_func(hir, ty_ctx, handler, mir, def, params, *body),
+    match &hir.def(def) {
+        DefItem::Const(expr) => lower_const(hir, ty_ctx, handler, mir, def, *expr),
+        DefItem::Func { params, body } => lower_func(hir, ty_ctx, handler, mir, def, params, *body),
     }
 }
 

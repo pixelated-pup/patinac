@@ -8,7 +8,7 @@ use std::{iter, range::Range};
 use errors::{ErrorHandler, HandledError, Result};
 use irs::{
     ModuleId,
-    hir::{DefKind, ExprId, Hir},
+    hir::{DefItem, ExprId, Hir},
     ty::{Ty, TyContext, TyId},
 };
 
@@ -37,13 +37,13 @@ impl TypeChecker<'_, '_, '_> {
     fn type_hir(&mut self) -> Result<()> {
         for def in self.hir.defs() {
             let ty = self.ty_ctx.def(def).ret_ty;
-            match &self.hir.def(def).kind {
-                DefKind::Const(val) => self.unify_expr_ty(*val, ty),
-                DefKind::Func { body, .. } => self.unify_expr_ty(*body, ty),
+            match &self.hir.def(def) {
+                DefItem::Const(val) => self.unify_expr_ty(*val, ty),
+                DefItem::Func { body, .. } => self.unify_expr_ty(*body, ty),
             }
         }
         if let Some(main) = self.ty_ctx.main() {
-            let DefKind::Func { body, .. } = &self.hir.def(main).kind else {
+            let DefItem::Func { body, .. } = &self.hir.def(main) else {
                 unreachable!("ICE")
             };
             let unit = self.ty_ctx.unit();

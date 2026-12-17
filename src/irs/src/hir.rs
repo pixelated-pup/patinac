@@ -86,18 +86,9 @@ impl Hir {
     }
 }
 
-/// An "executable item". These are the items that contain expressions, namely constants and functions.
+/// A "definition item". These are the items that contain expressions, namely constants and functions.
 #[derive(Debug, PartialEq, Eq)]
-pub struct DefItem {
-    /// The variable the item is associated with.
-    pub var: VarId,
-    /// The kind of the item (constant or function).
-    pub kind: DefKind,
-}
-
-/// The information of an [`DefItem`] specific to whether it's a constant or function.
-#[derive(Debug, PartialEq, Eq)]
-pub enum DefKind {
+pub enum DefItem {
     /// A constant item.
     Const(ExprId),
     /// A function item.

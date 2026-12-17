@@ -419,7 +419,7 @@ dependencies = [
  "ds",
  "foldhash",
  "ident",
- "itertools",
+ "itertools 0.15.0",
  "ordermap",
 ]
 
@@ -428,6 +428,15 @@ name = "itertools"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
+dependencies = [
+ "either",
+]
+
+[[package]]
+name = "itertools"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "de7aab33a5f321dcd218eee5771b2b5fab21fcc09c39b40b7e2adb8fd882bfe8"
 dependencies = [
  "either",
 ]
@@ -531,11 +540,12 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 name = "nameres"
 version = "0.1.0"
 dependencies = [
+ "ds",
  "errors",
  "foldhash",
  "ident",
  "irs",
- "itertools",
+ "itertools 0.16.0",
 ]
 
 [[package]]
@@ -571,7 +581,7 @@ dependencies = [
  "errors",
  "ident",
  "irs",
- "itertools",
+ "itertools 0.15.0",
  "logos",
  "pretty_assertions",
  "proptest",

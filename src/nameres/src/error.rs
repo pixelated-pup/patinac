@@ -20,7 +20,9 @@ pub enum ErrorKind {
 }
 
 impl Diagnostic for ErrorKind {
-    fn report(self) -> Report {
+    type Ctx<'a> = ();
+
+    fn report(self, _: ()) -> Report {
         match self {
             Self::UnknownName(kind, ident) => Report::error(format!("unresolved {kind}"))
                 .with_label(format!("cannot find {kind} `{ident}`")),

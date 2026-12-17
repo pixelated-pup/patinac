@@ -1,11 +1,8 @@
 use foldhash::{HashMap, HashMapExt as _};
+
+use ds::arena::SideArena;
 use ident::Ident;
-use irs::{
-    ModuleId, Package,
-    ast::PathSlice,
-    hir::{Ty, TyId, VarId},
-};
-use slotmap::SecondaryMap;
+use irs::{ModuleId, Package, ast::PathSlice, hir::VarId, ty::TyId};
 
 use crate::error::{ErrorKind, ItemKind};
 
@@ -14,17 +11,17 @@ pub struct ScopeInfo<'pkg> {
     package: &'pkg Package,
     module: ModuleId,
     locals: Vec<HashMap<Ident, VarId>>,
-    modules: SecondaryMap<ModuleId, ModuleScope>,
-    assocs: HashMap<(Ty, Ident), (Visibility, VarId)>,
+    modules: SideArena<ModuleId, ModuleScope>,
+    assocs: HashMap<(TyId, Ident), (Visibility, VarId)>,
 }
 
 impl<'pkg> ScopeInfo<'pkg> {
     pub fn new(package: &'pkg Package) -> Self {
-        let mut modules = SecondaryMap::new();
-        modules.insert(package.root(), Self::new_module(package, package.root()));
+        let mut modules = SideArena::new();
+        modules.insert(package.root, Self::new_module(package, package.root));
         Self {
             package,
-            module: package.root(),
+            module: package.root,
             locals: Vec::new(),
             modules,
             assocs: HashMap::new(),
@@ -46,9 +43,8 @@ impl<'pkg> ScopeInfo<'pkg> {
     pub fn set_module(&mut self, module: ModuleId) {
         self.module = module;
         self.modules
-            .entry(module)
-            .expect("key still valid")
-            .or_insert_with(|| Self::new_module(self.package, module));
+            .get_mut(module)
+            .get_or_insert_with(|| Self::new_module(self.package, module));
     }
 
     fn new_module(package: &Package, module: ModuleId) -> ModuleScope {
@@ -80,7 +76,7 @@ impl<'pkg> ScopeInfo<'pkg> {
 
     pub fn add_assoc_def(
         &mut self,
-        ty: Ty,
+        ty: TyId,
         vis: Visibility,
         ident: Ident,
         id: VarId,
@@ -117,7 +113,7 @@ impl<'pkg> ScopeInfo<'pkg> {
                 let def = match self.resolve_module(head) {
                     Ok(module) => self.modules[module].get_def(tail),
                     Err(_) => match self.resolve_ty(head) {
-                        Ok(ty) => self.assocs.get(&(Ty::Named(ty), tail)).copied(),
+                        Ok(ty) => self.assocs.get(&(ty, tail)).copied(),
                         Err(_) => {
                             return Err(ErrorKind::UnknownName(ItemKind::Module, head.last()));
                         }
