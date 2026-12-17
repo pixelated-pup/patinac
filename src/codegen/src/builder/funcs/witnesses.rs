@@ -6,7 +6,7 @@ use inkwell::{
     values::{FunctionValue, PointerValue},
 };
 
-use irs::ty::{DefId, FieldId, Param, TyContext, TyId};
+use irs::ty::{FieldId, Param, TyContext, TyId};
 
 use crate::{abi::FuncSig, builder::Builder};
 
@@ -143,12 +143,25 @@ impl<'ctx> Builder<'_, '_, 'ctx> {
                 self.br_cond(is_null, ret_block, decr_block);
 
                 self.position_after(decr_block);
+                let old_rc = self.atomicrmw(
+                    AtomicRMWBinOp::Sub,
+                    env,
+                    self.const_i64(1),
+                    AtomicOrdering::Release,
+                );
+                let should_free = self.cmp_int(IntPredicate::EQ, old_rc, self.const_i64(1));
+                self.br_cond(should_free, free_block, ret_block);
 
-                todo!("Rewrite");
-                // Get the environment.
-                let env = self.load(self.ty_ptr(), closure);
-                // self.drop(env_ty, env.into_pointer_value());
-                // self.call(self.func_free(), None, &[env.into()]);
+                self.position_after(free_block);
+                self.fence(AtomicOrdering::Acquire);
+                {
+                    let drop = self.gep(env, 8);
+                    let drop_sig = Self::drop_func_sig(self.ty_ctx);
+                    let env = self.gep(env, 16);
+                    self.call_indirect(drop, drop_sig, &[env.into()]);
+                }
+                self.call(self.func_free(), None, &[env.into()]);
+                self.br(ret_block);
 
                 self.position_after(ret_block);
                 self.ret_void();
