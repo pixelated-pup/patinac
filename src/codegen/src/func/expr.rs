@@ -157,7 +157,8 @@ impl<'st, 'ext, 'ctx> FuncContext<'st, '_, 'ext, '_, 'ctx> {
     fn emit_place(&self, place: &Place) -> PointerValue<'ctx> {
         let ty = self.place_ty(place);
         if self.ty_ctx().is_zst(ty) {
-            return self.bldr.const_ptr_dangling(ty);
+            let layout = self.ty_ctx().layout_of(ty);
+            return self.bldr.const_ptr_dangling(layout.align);
         }
 
         let mut base = self.locals[place.base];
@@ -327,7 +328,10 @@ impl<'st, 'ext, 'ctx> FuncContext<'st, '_, 'ext, '_, 'ctx> {
         match sig.ret.mode {
             PassMode::Direct(_) => self.bldr.store(dst, result.unwrap()),
             PassMode::Cast(cast, _) => {
-                self.bldr.cast_from(sig.ret.ty, cast, dst, result.unwrap());
+                let scratch = self.bldr.alloca(cast.size(), cast.align());
+                self.bldr.store(scratch, result.unwrap());
+                let layout = self.ty_ctx().layout_of(sig.ret.ty);
+                self.bldr.memcpy(dst, scratch, layout.size, layout.align);
             }
             _ => {}
         }
@@ -364,21 +368,19 @@ impl<'st, 'ext, 'ctx> FuncContext<'st, '_, 'ext, '_, 'ctx> {
         let env_ptr = if env_layout.is_zst() {
             self.bldr.const_ptr_null()
         } else {
-            let malloc = self.bldr.func_malloc();
-            let size = env_layout.size + 16;
-            let env_ptr = self
-                .bldr
-                .call(malloc, None, &[self.bldr.const_u64(size.into()).into()])
-                .unwrap()
-                .into_pointer_value();
+            let env_ptr = self.bldr.malloc(24 + env_layout.size, 8);
 
+            // RC
+            self.bldr.store(env_ptr, self.bldr.const_i64(0));
+            // Drop function
             let drop = self.bldr.closure_drop(body, env_ty).as_global_value();
+            self.bldr.store(self.bldr.gep(env_ptr, 8), drop);
+            // Copy function
             let copy = self.bldr.closure_copy(body, env_ty).as_global_value();
+            self.bldr.store(self.bldr.gep(env_ptr, 16), copy);
+            // Environment
             let env = self.emit_value(env);
-
-            self.bldr.store(env_ptr, drop);
-            self.bldr.store(self.bldr.gep(env_ptr, 8), copy);
-            self.bldr.write(env_ty, self.bldr.gep(env_ptr, 16), env);
+            self.bldr.write(env_ty, self.bldr.gep(env_ptr, 24), env);
 
             env_ptr
         };

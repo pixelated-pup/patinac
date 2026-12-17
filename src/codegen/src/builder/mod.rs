@@ -120,7 +120,7 @@ impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
 
     pub fn ty_closure(&self) -> BasicTypeEnum<'ctx> {
         self.ty_struct(&[
-            // Drop, Copy, Environment. Null if no captures.
+            // RC, Drop, Copy, Environment. Null if no captures.
             self.ty_ptr().into(),
             // Function.
             self.ty_ptr().into(),
@@ -173,10 +173,8 @@ impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
         self.ty_ptr().const_null()
     }
 
-    pub fn const_ptr_dangling(&self, ty: TyId) -> PointerValue<'ctx> {
-        let layout = self.ty_ctx.layout_of(ty);
-        self.const_u64(layout.align.into())
-            .const_to_pointer(self.ty_ptr())
+    pub fn const_ptr_dangling(&self, align: u32) -> PointerValue<'ctx> {
+        self.const_u64(align.into()).const_to_pointer(self.ty_ptr())
     }
 
     /* TERMINATORS */
@@ -653,30 +651,6 @@ impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
         self.gep(base, offset.into())
     }
 
-    pub fn cast_to(
-        &self,
-        ty: TyId,
-        cast: Cast,
-        value: BasicValueEnum<'ctx>,
-    ) -> BasicValueEnum<'ctx> {
-        let scratch = self.alloca(cast.size(), cast.align());
-        self.write(ty, scratch, value);
-        self.load(cast.llvm_ty(self), scratch)
-    }
-
-    pub fn cast_from(
-        &self,
-        ty: TyId,
-        cast: Cast,
-        dst: PointerValue<'ctx>,
-        value: BasicValueEnum<'ctx>,
-    ) {
-        let scratch = self.alloca(cast.size(), cast.align());
-        self.store(scratch, value);
-        let layout = self.ty_ctx.layout_of(ty);
-        self.memcpy(dst, scratch, layout.size, layout.align);
-    }
-
     pub fn read(&self, ty: TyId, place: PointerValue<'ctx>) -> BasicValueEnum<'ctx> {
         match self.ty_ctx.ty(ty) {
             Ty::Int | Ty::UInt => self.load(self.ty_i64(), place),
@@ -864,13 +838,12 @@ impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
     }
 
     // TODO: Alignment
-    pub fn malloc(&self, ty: TyId) -> PointerValue<'ctx> {
-        let layout = self.ty_ctx.layout_of(ty);
-        if layout.is_zst() {
-            self.const_ptr_dangling(ty)
+    pub fn malloc(&self, size: u32, align: u32) -> PointerValue<'ctx> {
+        if size == 0 {
+            self.const_ptr_dangling(align)
         } else {
             let malloc = self.func_malloc();
-            self.call(malloc, None, &[self.const_u64(layout.size.into()).into()])
+            self.call(malloc, None, &[self.const_u64(size.into()).into()])
                 .unwrap()
                 .into_pointer_value()
         }

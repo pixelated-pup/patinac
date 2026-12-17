@@ -88,8 +88,13 @@ impl<'funcs, 'bld, 'ext, 'm, 'ctx> FuncContext<'funcs, 'bld, 'ext, 'm, 'ctx> {
                     locals.insert(local, alloc);
                 }
                 PassMode::Cast(cast, _) => {
+                    let scratch = bldr.alloca(cast.size(), cast.align());
+                    bldr.store(scratch, next_arg());
+
                     let alloc = build_alloca(info);
-                    bldr.cast_from(info.ty, cast, alloc, next_arg());
+                    let layout = bldr.ty_ctx.layout_of(info.ty);
+                    bldr.memcpy(alloc, scratch, layout.size, layout.align);
+
                     locals.insert(local, alloc);
                 }
                 PassMode::Pointer(_) | PassMode::Stack(_) => {

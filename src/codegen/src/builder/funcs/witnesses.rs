@@ -136,10 +136,11 @@ impl<'ctx> Builder<'_, '_, 'ctx> {
             |_, [closure], [entry_block]| {
                 self.position_after(entry_block);
 
+                todo!("Rewrite");
                 // Get the environment.
                 let env = self.load(self.ty_ptr(), closure);
-                self.drop(env_ty, env.into_pointer_value());
-                self.call(self.func_free(), None, &[env.into()]);
+                // self.drop(env_ty, env.into_pointer_value());
+                // self.call(self.func_free(), None, &[env.into()]);
 
                 self.ret_void();
             },
