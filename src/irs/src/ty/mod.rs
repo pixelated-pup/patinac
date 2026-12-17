@@ -215,6 +215,8 @@ pub struct DefInfo {
     /// The return type of the definiton if it's a function,
     /// or the type of the definition if it's a constant.
     pub ret_ty: TyId,
+    /// Whether this function should use the C ABI.
+    pub is_c_abi: bool,
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -12,54 +12,56 @@ use irs::{
 };
 
 use crate::{
-    abi::{FuncSig, PassMode},
+    abi::{FuncSig, ParamAbi, PassMode},
     builder::Builder,
 };
 
 pub struct FuncContext<'funcs, 'bld, 'ext, 'm, 'ctx> {
-    pub bldr: &'bld Builder<'ext, 'm, 'ctx>,
+    bldr: &'bld Builder<'ext, 'm, 'ctx>,
     funcs: &'funcs SideArena<DefId, (FunctionValue<'ctx>, FuncSig)>,
-    pub func_sig: &'funcs FuncSig,
-    pub mir_func: &'ext Func,
-    pub llvm_func: FunctionValue<'ctx>,
-    pub locals: SideArena<LocalId, PointerValue<'ctx>>,
-    pub ret_block: BasicBlock<'ctx>,
+    mir_func: &'ext Func,
+    llvm_func: FunctionValue<'ctx>,
+    locals: SideArena<LocalId, PointerValue<'ctx>>,
+    ret_block: BasicBlock<'ctx>,
 }
 
 impl<'funcs, 'bld, 'ext, 'm, 'ctx> FuncContext<'funcs, 'bld, 'ext, 'm, 'ctx> {
-    pub fn new(
+    pub fn emit(
         bldr: &'bld Builder<'ext, 'm, 'ctx>,
         mir: &'ext Mir,
         funcs: &'funcs SideArena<DefId, (FunctionValue<'ctx>, FuncSig)>,
         def: DefId,
-    ) -> Self {
+    ) {
         let mir_func = mir.func(def);
-        let (llvm_func, ref func_sig) = funcs[def];
-        // TODO: Emit epilogue
+        let (llvm_func, ref sig) = funcs[def];
+        let mut locals = SideArena::new();
+
+        Self::emit_prologue(bldr, sig, mir_func, llvm_func, &mut locals);
+        let ret_block = Self::emit_epilogue(bldr, sig.ret, mir_func, llvm_func, &mut locals);
+
         Self {
             bldr,
             funcs,
-            func_sig,
             mir_func,
             llvm_func,
-            locals: SideArena::new(),
-            ret_block: (),
+            locals,
+            ret_block,
         }
+        .emit_blocks();
+
+        assert!(llvm_func.verify(true));
     }
 
     fn emit_prologue(
         bldr: &'bld Builder<'ext, 'm, 'ctx>,
-        func_sig: &FuncSig,
+        sig: &FuncSig,
         mir_func: &Func,
         llvm_func: FunctionValue<'ctx>,
         locals: &mut SideArena<LocalId, PointerValue<'ctx>>,
     ) -> BasicBlock<'ctx> {
         let build_alloca = |local: Local| {
-            let name = match local.ident {
-                Some(ident) => &ident.str(),
-                None => "",
-            };
-            bldr.alloca(local.ty, name)
+            let layout = bldr.ty_ctx.layout_of(local.ty);
+            bldr.alloca(layout.size, layout.align)
         };
 
         let block = bldr.add_block(llvm_func);
@@ -70,23 +72,25 @@ impl<'funcs, 'bld, 'ext, 'm, 'ctx> FuncContext<'funcs, 'bld, 'ext, 'm, 'ctx> {
         let mut locals_iter = mir_func.locals.iter();
 
         let (ret_place, &ret_info) = locals_iter.next().unwrap();
-        if let PassMode::Pointer(_) = func_sig.ret.mode {
+        if let PassMode::Pointer(_) = sig.ret.mode {
             locals.insert(ret_place, next_arg().into_pointer_value());
         } else {
             let alloc = build_alloca(ret_info);
             locals.insert(ret_place, alloc);
         }
 
-        for (param, (local, &info)) in func_sig.params.iter().zip(locals_iter.by_ref()) {
+        for (param, (local, &info)) in sig.params.iter().zip(locals_iter.by_ref()) {
             match param.mode {
-                PassMode::Ignore => continue,
+                PassMode::Ignore => {}
                 PassMode::Direct(_) => {
                     let alloc = build_alloca(info);
-                    bldr.write(info.ty, alloc, next_arg());
+                    bldr.store(alloc, next_arg());
                     locals.insert(local, alloc);
                 }
-                PassMode::Cast(_, _) => {
-                    todo!("Un-cast")
+                PassMode::Cast(cast, _) => {
+                    let alloc = build_alloca(info);
+                    bldr.cast_from(info.ty, cast, alloc, next_arg());
+                    locals.insert(local, alloc);
                 }
                 PassMode::Pointer(_) | PassMode::Stack(_) => {
                     let arg = next_arg().into_pointer_value();
@@ -102,21 +106,40 @@ impl<'funcs, 'bld, 'ext, 'm, 'ctx> FuncContext<'funcs, 'bld, 'ext, 'm, 'ctx> {
         block
     }
 
-    fn emit_epilogue() -> BasicBlock<'ctx> {
-        todo!()
-    }
+    fn emit_epilogue(
+        bldr: &'bld Builder<'ext, 'm, 'ctx>,
+        ret_abi: ParamAbi,
+        mir_func: &Func,
+        llvm_func: FunctionValue<'ctx>,
+        locals: &mut SideArena<LocalId, PointerValue<'ctx>>,
+    ) -> BasicBlock<'ctx> {
+        let block = bldr.add_block(llvm_func);
+        bldr.position_after(block);
 
-    pub fn emit_func_body(&self) {
-        self.emit_blocks();
+        match ret_abi.mode {
+            PassMode::Ignore | PassMode::Pointer(_) => bldr.ret_void(),
+            PassMode::Direct(_) => {
+                let place = locals[mir_func.ret_place()];
+                let value = bldr.read(ret_abi.ty, place);
+                bldr.ret(value);
+            }
+            PassMode::Cast(cast, _) => {
+                let scratch = bldr.alloca(cast.size(), cast.align());
+                let place = locals[mir_func.ret_place()];
 
-        assert!(self.llvm_func.verify(true));
+                let layout = bldr.ty_ctx.layout_of(ret_abi.ty);
+                bldr.memcpy(scratch, place, layout.size, layout.align);
+
+                let value = bldr.load(cast.llvm_ty(bldr), scratch);
+                bldr.ret(value);
+            }
+            PassMode::Stack(_) => unreachable!(),
+        }
+
+        block
     }
 
     fn ty_ctx(&self) -> &'ext TyContext {
         self.bldr.ty_ctx
-    }
-
-    pub fn add_block(&self) -> BasicBlock<'ctx> {
-        self.bldr.add_block(self.llvm_func)
     }
 }

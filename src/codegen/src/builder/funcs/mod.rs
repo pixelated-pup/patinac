@@ -15,7 +15,7 @@ impl<'ctx> Builder<'_, '_, 'ctx> {
     fn func<const BLOCKS: usize, const ARGS: usize, ARG>(
         &self,
         name: &str,
-        sig: impl FnOnce() -> FuncSig, // Thunked so that we don't compute it if the function is cached.
+        sig: &FuncSig,
         body: impl FnOnce(FunctionValue<'ctx>, [ARG; ARGS], [BasicBlock<'ctx>; BLOCKS]),
     ) -> FunctionValue<'ctx>
     where
@@ -28,7 +28,7 @@ impl<'ctx> Builder<'_, '_, 'ctx> {
         // Save the builder's current insertion block to restore at the end.
         let prev_block = self.curr_block();
 
-        let func = self.add_func(name, &sig(), Linkage::Internal);
+        let func = self.add_func(name, sig, Linkage::Internal);
         let args = array::from_fn(|i| {
             func.get_nth_param(i.try_into().unwrap())
                 .unwrap()

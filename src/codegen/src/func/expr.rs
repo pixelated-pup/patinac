@@ -7,8 +7,7 @@ use inkwell::{
 use ds::arena::SideArena;
 use irs::{
     mir::{
-        Arg, BlockId, Callee, Expr, InfixOp, LitValue, LocalId, Place, PrefixOp, Stmt, Terminator,
-        Value,
+        Arg, BlockId, Callee, Expr, InfixOp, LitValue, Place, PrefixOp, Stmt, Terminator, Value,
     },
     ty::{DefId, Ty, TyId},
 };
@@ -53,7 +52,7 @@ impl<'st, 'ext, 'ctx> FuncContext<'st, '_, 'ext, '_, 'ctx> {
     }
 
     pub fn emit_block_stmts(&self, mir_block: BlockId) -> BasicBlock<'ctx> {
-        let llvm_block = self.add_block();
+        let llvm_block = self.bldr.add_block(self.llvm_func);
         self.bldr.position_after(llvm_block);
 
         for stmt in &self.mir_func.block(mir_block).stmts {
@@ -80,20 +79,7 @@ impl<'st, 'ext, 'ctx> FuncContext<'st, '_, 'ext, '_, 'ctx> {
                     .collect();
                 self.bldr.switch(scrutinee, &targets, blocks[*otherwise]);
             }
-            Terminator::Return => {
-                self.bldr.br(self.ret_block)
-                // let ret_ty = self.ty_ctx.def(def).ret_ty;
-                // match self.ty_ctx.layout_of(ret_ty).pass_kind {
-                //     PassKind::DontPass | PassKind::ByPointer => {
-                //         self.builder.build_return(None).unwrap();
-                //     }
-                //     PassKind::Direct => {
-                //         let ret_place = Place::local(self.mir_func.ret_place());
-                //         let value = self.emit_value(func, &Value::Read(ret_place));
-                //         self.builder.build_return(Some(&value)).unwrap();
-                //     }
-                // }
-            }
+            Terminator::Return => self.bldr.br(self.ret_block),
             Terminator::Unreachable => self.bldr.unreachable(),
         }
     }
@@ -132,7 +118,7 @@ impl<'st, 'ext, 'ctx> FuncContext<'st, '_, 'ext, '_, 'ctx> {
                 let value = self.emit_prefix(*op, arg);
                 self.bldr.write(ty, dst, value);
             }
-            Expr::Call { callee, args } => self.emit_call(dst, callee, args, ty),
+            Expr::Call { callee, args } => self.emit_call(dst, callee, args),
             Expr::Closure { body, env } => self.emit_closure(dst, *body, env),
         }
     }
@@ -289,57 +275,73 @@ impl<'st, 'ext, 'ctx> FuncContext<'st, '_, 'ext, '_, 'ctx> {
         }
     }
 
-    fn emit_call(&self, dst: PointerValue<'ctx>, callee: &Callee, args: &[Arg], ret_ty: TyId) {
-        todo!()
-        // let mut args: Vec<BasicMetadataValueEnum<'_>> = args
-        //     .iter()
-        //     .filter_map(|arg| match arg {
-        //         Arg::Immut(value) => {
-        //             if self.ty_ctx().is_zst(self.value_ty(value)) {
-        //                 None
-        //             } else {
-        //                 Some(self.emit_value(value).into())
-        //             }
-        //         }
-        //         Arg::Mut(place) => {
-        //             if self.ty_ctx().is_zst(self.place_ty(func, place)) {
-        //                 None
-        //             } else {
-        //                 Some(self.emit_place(func, place).into())
-        //             }
-        //         }
-        //     })
-        //     .collect();
+    fn emit_call(&self, dst: PointerValue<'ctx>, callee: &Callee, args: &[Arg]) {
+        let sig = match callee {
+            Callee::Direct(def) => &self.funcs[*def].1,
+            Callee::Closure(value) => {
+                let Ty::Func(params, ret_ty) = self.ty_ctx().ty(self.value_ty(value)) else {
+                    unreachable!("ICE: Incorrect type for function callee");
+                };
+                &FuncSig::patina(self.ty_ctx(), params, *ret_ty, true)
+            }
+        };
 
-        // match self.ty_ctx.layout_of(ret_ty).pass_kind {
-        //     PassKind::DontPass => {
-        //         self.emit_call_inner(func, callee, args);
-        //     }
-        //     PassKind::ByPointer => {
-        //         args.insert(0, dst.into());
-        //         self.emit_call_inner(func, callee, args);
-        //     }
-        //     PassKind::Direct => {
-        //         let result = self.emit_call_inner(func, callee, args).unwrap();
-        //         self.bldr.write(ret_ty, dst, result);
-        //     }
-        // }
+        let param_count = sig.param_count();
+        let mut llargs = Vec::with_capacity(param_count);
+
+        if let PassMode::Pointer(_) = sig.ret.mode {
+            llargs.push(dst.into());
+        }
+
+        for (i, arg) in args.iter().enumerate() {
+            let abi = sig.params[i];
+            match abi.mode {
+                PassMode::Ignore => {}
+                PassMode::Direct(_) => match arg {
+                    Arg::Immut(value) => llargs.push(self.emit_value(value).into()),
+                    Arg::Mut(_) => panic!("mutable argument passed directly"),
+                },
+                PassMode::Cast(cast, _) => {
+                    // TODO: is there a better way? is this even correct?
+                    let value = match arg {
+                        Arg::Immut(value) => self.emit_value(value),
+                        Arg::Mut(_) => panic!("mutable argument passed directly"),
+                    };
+                    let scratch = self.bldr.alloca(cast.size(), cast.align());
+                    self.bldr.write(abi.ty, scratch, value);
+                    let value = self.bldr.load(cast.llvm_ty(self.bldr), scratch);
+                    llargs.push(value.into());
+                }
+                PassMode::Pointer(_) | PassMode::Stack(_) => {
+                    let place = match arg {
+                        Arg::Immut(value) => self.emit_value(value).into_pointer_value(),
+                        Arg::Mut(place) => self.emit_place(place),
+                    };
+                    llargs.push(place.into());
+                }
+            }
+        }
+
+        let result = self.emit_call_inner(callee, sig, llargs);
+
+        match sig.ret.mode {
+            PassMode::Direct(_) => self.bldr.store(dst, result.unwrap()),
+            PassMode::Cast(cast, _) => {
+                self.bldr.cast_from(sig.ret.ty, cast, dst, result.unwrap());
+            }
+            _ => {}
+        }
     }
 
     fn emit_call_inner(
         &self,
         callee: &Callee,
+        sig: &FuncSig,
         mut args: Vec<BasicMetadataValueEnum<'ctx>>,
     ) -> Option<BasicValueEnum<'ctx>> {
         match callee {
-            Callee::Direct(def) => {
-                let (func, sig) = &self.funcs[*def];
-                self.bldr.call(*func, Some(sig), &args)
-            }
+            Callee::Direct(def) => self.bldr.call(self.funcs[*def].0, Some(sig), &args),
             Callee::Closure(closure) => {
-                let Ty::Func(params, ret_ty) = self.ty_ctx().ty(self.value_ty(closure)) else {
-                    unreachable!("ICE: Incorrect type for function callee");
-                };
                 let closure = self.emit_value(closure).into_pointer_value();
 
                 // Extract environment from closure and add it to arguments.
@@ -350,7 +352,6 @@ impl<'st, 'ext, 'ctx> FuncContext<'st, '_, 'ext, '_, 'ctx> {
                 // Extract function pointer from closure and call it.
                 let func = self.bldr.gep(closure, 8);
                 let func = self.bldr.load(self.bldr.ty_ptr(), func);
-                let sig = FuncSig::patina(self.ty_ctx(), params, *ret_ty, true);
                 self.bldr
                     .call_indirect(func.into_pointer_value(), &sig, &args)
             }

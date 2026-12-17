@@ -1,4 +1,7 @@
-use inkwell::{IntPredicate, llvm_sys::LLVMCallConv, types::FunctionType, values::FunctionValue};
+use inkwell::{
+    IntPredicate, attributes::AttributeLoc, llvm_sys::LLVMCallConv, types::FunctionType,
+    values::FunctionValue,
+};
 use irs::ty::Param;
 
 use crate::{abi::FuncSig, builder::Builder};
@@ -12,21 +15,19 @@ impl<'ctx> Builder<'_, '_, 'ctx> {
             self.ty_ptr().fn_type(&[self.ty_i64().into()], false),
         );
 
-        let sig = || {
-            FuncSig::patina(
-                self.ty_ctx,
-                &[Param {
-                    ty: self.ty_ctx.uint(),
-                    mutable: false,
-                }],
-                self.ty_ctx.ptr(),
-                false,
-            )
-        };
+        let sig = FuncSig::patina(
+            self.ty_ctx,
+            &[Param {
+                ty: self.ty_ctx.uint(),
+                mutable: false,
+            }],
+            self.ty_ctx.ptr(),
+            false,
+        );
 
         self.func(
             &symbol("malloc"),
-            sig,
+            &sig,
             |_, [size], [entry_block, panic_block, ret_block]| {
                 self.position_after(entry_block);
                 let ptr = self
@@ -59,27 +60,11 @@ impl<'ctx> Builder<'_, '_, 'ctx> {
         )
     }
 
-    pub fn func_panic(&self) -> FunctionValue<'ctx> {
+    pub fn func_abort(&self) -> FunctionValue<'ctx> {
         let abort = self.func_extern("abort", self.ty_void().fn_type(&[], false));
-
-        let sig = || {
-            FuncSig::patina(
-                self.ty_ctx,
-                &[Param {
-                    ty: self.ty_ctx.ptr(),
-                    mutable: false,
-                }],
-                self.ty_ctx.unit(),
-                false,
-            )
-        };
-
-        self.func(&symbol("panic"), sig, |_, [msg], [entry_block]| {
-            self.position_after(entry_block);
-            self.call(self.func_printf(), None, &[msg]);
-            self.call(abort, None, &[]);
-            self.unreachable();
-        })
+        abort.add_attribute(AttributeLoc::Function, self.noreturn());
+        abort.add_attribute(AttributeLoc::Function, self.nounwind());
+        abort
     }
 
     fn func_extern(&self, name: &str, ty: FunctionType<'ctx>) -> FunctionValue<'ctx> {

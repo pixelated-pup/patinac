@@ -2,11 +2,6 @@
 //!
 //! The entry point to this crate is the [`emit`] function.
 
-#![allow(
-    clippy::unwrap_used,
-    reason = "A large number of Inkwell functions return Results for error conditions we don't want to recover from"
-)]
-
 mod abi;
 mod builder;
 mod config;
@@ -47,9 +42,13 @@ pub fn emit(
     for def in ty_ctx.defs() {
         let def_info = ty_ctx.def(def);
         let name = mangle::func_symbol(pkg, ty_ctx, def);
-        let func_sig = FuncSig::patina(ty_ctx, &def_info.params, def_info.ret_ty, false);
-        let llvm_func = bldr.add_func(&name, &func_sig, Linkage::Internal);
-        funcs.insert(def, (llvm_func, func_sig));
+        let sig = if def_info.is_c_abi {
+            FuncSig::c(ty_ctx, target, &def_info.params, def_info.ret_ty)
+        } else {
+            FuncSig::patina(ty_ctx, &def_info.params, def_info.ret_ty, false)
+        };
+        let llvm_func = bldr.add_func(&name, &sig, Linkage::Internal);
+        funcs.insert(def, (llvm_func, sig));
     }
 
     if let Some(main) = ty_ctx.main() {
@@ -69,8 +68,7 @@ pub fn emit(
     }
 
     for def in ty_ctx.defs() {
-        let func_ctx = FuncContext::new(&bldr, mir, &funcs, def);
-        func_ctx.emit_func_body();
+        FuncContext::emit(&bldr, mir, &funcs, def);
     }
 
     module.verify().unwrap();

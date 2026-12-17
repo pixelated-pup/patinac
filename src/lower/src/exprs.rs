@@ -376,6 +376,7 @@ impl LowerInfo<'_, '_, '_> {
                 }))
                 .collect(),
             ret_ty: self.hir.expr(body).ty,
+            is_c_abi: false,
         });
         let mut builder = LowerInfo::new(
             self.hir,

@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use ident::Ident;
 use inkwell::values::{FunctionValue, PointerValue};
 
@@ -5,47 +7,56 @@ use irs::ty::{DefId, FieldId, Param, TyContext, TyId};
 
 use crate::{abi::FuncSig, builder::Builder};
 
-fn drop_func_sig(ty_ctx: &TyContext) -> FuncSig {
-    FuncSig::patina(
-        ty_ctx,
-        &[Param {
-            ty: ty_ctx.ptr(),
-            mutable: false,
-        }],
-        ty_ctx.unit(),
-        false,
-    )
-}
-
-fn copy_func_sig(ty_ctx: &TyContext) -> FuncSig {
-    let ptr_param = Param {
-        ty: ty_ctx.ptr(),
-        mutable: false,
-    };
-    FuncSig::patina(ty_ctx, &[ptr_param, ptr_param], ty_ctx.unit(), false)
-}
-
-fn equals_func_sig(ty_ctx: &TyContext) -> FuncSig {
-    let ptr_param = Param {
-        ty: ty_ctx.ptr(),
-        mutable: false,
-    };
-    FuncSig::patina(ty_ctx, &[ptr_param, ptr_param], ty_ctx.bool(), false)
-}
-
 impl<'ctx> Builder<'_, '_, 'ctx> {
-    pub(crate) fn fields_drop<'fields>(
+    pub fn drop_func_sig(ty_ctx: &TyContext) -> &'static FuncSig {
+        static SIG: OnceLock<FuncSig> = OnceLock::new();
+        SIG.get_or_init(|| {
+            FuncSig::patina(
+                ty_ctx,
+                &[Param {
+                    ty: ty_ctx.ptr(),
+                    mutable: false,
+                }],
+                ty_ctx.unit(),
+                false,
+            )
+        })
+    }
+
+    pub fn copy_func_sig(ty_ctx: &TyContext) -> &'static FuncSig {
+        static SIG: OnceLock<FuncSig> = OnceLock::new();
+        SIG.get_or_init(|| {
+            let ptr_param = Param {
+                ty: ty_ctx.ptr(),
+                mutable: false,
+            };
+            FuncSig::patina(ty_ctx, &[ptr_param, ptr_param], ty_ctx.unit(), false)
+        })
+    }
+
+    pub fn equals_func_sig(ty_ctx: &TyContext) -> &'static FuncSig {
+        static SIG: OnceLock<FuncSig> = OnceLock::new();
+        SIG.get_or_init(|| {
+            let ptr_param = Param {
+                ty: ty_ctx.ptr(),
+                mutable: false,
+            };
+            FuncSig::patina(ty_ctx, &[ptr_param, ptr_param], ty_ctx.bool(), false)
+        })
+    }
+
+    pub fn fields_drop(
         &self,
         ty: TyId,
-        fields: impl IntoIterator<Item = (FieldId, &'fields TyId)>,
+        fields: impl IntoIterator<Item = (FieldId, TyId)>,
     ) -> FunctionValue<'ctx> {
         self.func(
             &mangle::assoc_item_symbol(self.pkg, self.ty_ctx, ty, Ident::new("_drop")),
-            || drop_func_sig(self.ty_ctx),
+            Self::drop_func_sig(self.ty_ctx),
             |_, [base], [entry_block]| {
                 self.position_after(entry_block);
                 // Drop each field.
-                for (id, &field_ty) in fields.into_iter() {
+                for (id, field_ty) in fields.into_iter() {
                     let field_ptr = self.field(ty, base, id);
                     self.drop(field_ty, field_ptr);
                 }
@@ -54,23 +65,24 @@ impl<'ctx> Builder<'_, '_, 'ctx> {
         )
     }
 
-    pub(crate) fn fields_copy<'fields>(
+    pub fn fields_copy(
         &self,
         ty: TyId,
-        fields: impl IntoIterator<Item = (FieldId, &'fields TyId)>,
+        fields: impl IntoIterator<Item = (FieldId, TyId)>,
     ) -> FunctionValue<'ctx> {
         self.func(
             &mangle::assoc_item_symbol(self.pkg, self.ty_ctx, ty, Ident::new("_copy")),
-            || copy_func_sig(self.ty_ctx),
+            Self::copy_func_sig(self.ty_ctx),
             |_, [dst, src], [entry_block]| {
                 self.position_after(entry_block);
 
                 // TODO: Remove use of trivial?
                 if self.ty_ctx.is_trivial(ty) {
-                    self.memcpy(ty, dst, src);
+                    let layout = self.ty_ctx.layout_of(ty);
+                    self.memcpy(dst, src, layout.size, layout.align);
                 } else {
                     // If the fields aren't all trivial, we need to copy each one individually.
-                    for (id, &field_ty) in fields.into_iter() {
+                    for (id, field_ty) in fields.into_iter() {
                         let dst = self.field(ty, dst, id);
                         let src = self.field(ty, src, id);
 
@@ -83,18 +95,18 @@ impl<'ctx> Builder<'_, '_, 'ctx> {
         )
     }
 
-    pub(crate) fn fields_equals<'fields>(
+    pub fn fields_equals(
         &self,
         ty: TyId,
-        fields: impl IntoIterator<Item = (FieldId, &'fields TyId)>,
+        fields: impl IntoIterator<Item = (FieldId, TyId)>,
     ) -> FunctionValue<'ctx> {
         self.func(
             &mangle::assoc_item_symbol(self.pkg, self.ty_ctx, ty, Ident::new("_eq")),
-            || equals_func_sig(self.ty_ctx),
+            Self::equals_func_sig(self.ty_ctx),
             |func, [lhs, rhs], [entry_block, ne_block]| {
                 self.position_after(entry_block);
 
-                for (id, &field_ty) in fields.into_iter() {
+                for (id, field_ty) in fields.into_iter() {
                     let lhs = self.field(ty, lhs, id);
                     let lhs = self.read(field_ty, lhs);
 
@@ -117,10 +129,10 @@ impl<'ctx> Builder<'_, '_, 'ctx> {
         )
     }
 
-    pub(crate) fn closure_drop(&self, body: DefId, env_ty: TyId) -> FunctionValue<'ctx> {
+    pub fn closure_drop(&self, body: DefId, env_ty: TyId) -> FunctionValue<'ctx> {
         self.func(
             &mangle::nested_item_symbol(self.pkg, self.ty_ctx, body, Ident::new("_drop")),
-            || drop_func_sig(self.ty_ctx),
+            Self::drop_func_sig(self.ty_ctx),
             |_, [closure], [entry_block]| {
                 self.position_after(entry_block);
 
@@ -134,10 +146,10 @@ impl<'ctx> Builder<'_, '_, 'ctx> {
         )
     }
 
-    pub(crate) fn closure_copy(&self, body: DefId, env_ty: TyId) -> FunctionValue<'ctx> {
+    pub fn closure_copy(&self, body: DefId, env_ty: TyId) -> FunctionValue<'ctx> {
         self.func(
             &mangle::nested_item_symbol(self.pkg, self.ty_ctx, body, Ident::new("_copy")),
-            || copy_func_sig(self.ty_ctx),
+            Self::copy_func_sig(self.ty_ctx),
             |_, [dst, src]: [PointerValue<'ctx>; _], [entry_block]| {
                 self.position_after(entry_block);
 

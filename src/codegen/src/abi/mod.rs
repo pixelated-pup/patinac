@@ -3,6 +3,8 @@ pub mod patina;
 mod sysv64;
 mod x64;
 
+use std::cmp;
+
 use inkwell::{
     attributes::AttributeLoc,
     types::{BasicMetadataTypeEnum, BasicType, BasicTypeEnum, FunctionType},
@@ -40,13 +42,14 @@ impl FuncSig {
         }
     }
 
+    pub fn param_count(&self) -> usize {
+        self.params.len() + self.ret.is_indirect() as usize + self.needs_env as usize
+    }
+
     pub fn llvm_ty<'ctx>(&self, builder: &Builder<'_, '_, 'ctx>) -> FunctionType<'ctx> {
-        let indirect_ret = matches!(self.ret.mode, PassMode::Pointer(_));
+        let mut param_tys = Vec::with_capacity(self.param_count());
 
-        let param_count = self.params.len() + indirect_ret as usize + self.needs_env as usize;
-        let mut param_tys = Vec::with_capacity(param_count);
-
-        if indirect_ret {
+        if self.ret.is_indirect() {
             param_tys.push(builder.ty_ptr().into());
         }
 
@@ -115,7 +118,7 @@ impl FuncSig {
 
 /// ABI information for a single parameter or return type.
 #[derive(PartialEq, Eq, Debug, Clone, Copy)]
-struct ParamAbi {
+pub struct ParamAbi {
     /// It's Patina type. Primarily used for getting it's layout.
     pub ty: TyId,
     /// How it should be passed/returned.
@@ -123,6 +126,10 @@ struct ParamAbi {
 }
 
 impl ParamAbi {
+    pub fn is_indirect(self) -> bool {
+        matches!(self.mode, PassMode::Pointer(_) | PassMode::Stack(_))
+    }
+
     fn llvm_ty<'ctx>(self, builder: &Builder<'_, '_, 'ctx>) -> Option<BasicTypeEnum<'ctx>> {
         match self.mode {
             PassMode::Ignore => None,
@@ -159,7 +166,7 @@ pub enum PassMode {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-enum Cast {
+pub enum Cast {
     Pair {
         reg_a: RegKind,
         reg_b: RegKind,
@@ -177,11 +184,7 @@ impl Cast {
     }
 
     fn single(reg: RegKind) -> Self {
-        Self::Array {
-            reg,
-            count: 1,
-            is_consecutive: false,
-        }
+        Self::array(reg, 1)
     }
 
     fn array(reg: RegKind, count: u32) -> Self {
@@ -200,7 +203,21 @@ impl Cast {
         }
     }
 
-    fn llvm_ty<'ctx>(self, builder: &Builder<'_, '_, 'ctx>) -> BasicTypeEnum<'ctx> {
+    pub fn size(self) -> u32 {
+        match self {
+            Self::Pair { reg_a, reg_b } => reg_a.size() + reg_b.size(),
+            Self::Array { reg, count, .. } => reg.size() * count,
+        }
+    }
+
+    pub fn align(self) -> u32 {
+        match self {
+            Self::Pair { reg_a, reg_b } => cmp::max(reg_a.scratch_align(), reg_b.scratch_align()),
+            Self::Array { reg, .. } => reg.scratch_align(),
+        }
+    }
+
+    pub fn llvm_ty<'ctx>(self, builder: &Builder<'_, '_, 'ctx>) -> BasicTypeEnum<'ctx> {
         match self {
             Self::Pair { reg_a, reg_b, .. } => {
                 let ty_a = reg_a.llvm_ty(builder);
@@ -226,14 +243,28 @@ impl Cast {
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 pub enum RegKind {
-    Int,
+    Int(u32),
     Float,
 }
 
 impl RegKind {
-    fn llvm_ty<'ctx>(&self, builder: &Builder<'_, '_, 'ctx>) -> BasicTypeEnum<'ctx> {
+    fn size(self) -> u32 {
         match self {
-            Self::Int => builder.ty_i64().into(),
+            Self::Int(size) => size,
+            Self::Float => 8,
+        }
+    }
+
+    fn scratch_align(self) -> u32 {
+        match self {
+            RegKind::Int(size) => size,
+            RegKind::Float => 8,
+        }
+    }
+
+    fn llvm_ty<'ctx>(self, builder: &Builder<'_, '_, 'ctx>) -> BasicTypeEnum<'ctx> {
+        match self {
+            Self::Int(_) => builder.ty_i64().into(),
             Self::Float => builder.ty_double().into(),
         }
     }
@@ -242,7 +273,7 @@ impl RegKind {
 bitflags::bitflags! {
     /// LLVM attributes that may be used on parameters or return types.
     #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
-    struct ParamAttrs: u16 {
+    pub struct ParamAttrs: u16 {
         const CapturesNone     = 0b111;
         const CapturesAddress  = 0b110;
         const CapturesReadOnly = 0b100;

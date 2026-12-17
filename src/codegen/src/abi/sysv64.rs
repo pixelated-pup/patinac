@@ -151,7 +151,7 @@ fn merge_classes(class_a: Class, class_b: Class) -> Class {
 
 fn reg_component(class: CoreClass) -> Option<RegKind> {
     match class {
-        CoreClass::Int => Some(RegKind::Int),
+        CoreClass::Int => Some(RegKind::Int(8)),
         CoreClass::Sse => Some(RegKind::Float),
         CoreClass::None => None,
     }

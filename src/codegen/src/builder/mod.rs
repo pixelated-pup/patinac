@@ -1,3 +1,8 @@
+#![allow(
+    clippy::unwrap_used,
+    reason = "A large number of Inkwell functions return Results for error conditions we don't want to recover from"
+)]
+
 pub mod attrs;
 mod funcs;
 
@@ -23,7 +28,7 @@ use irs::{
     ty::{FieldId, Ty, TyContext, TyId},
 };
 
-use crate::abi::FuncSig;
+use crate::abi::{Cast, FuncSig};
 
 pub struct Builder<'ext, 'module, 'ctx> {
     ctx: &'ctx Context,
@@ -322,8 +327,8 @@ impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
     ) -> IntValue<'ctx> {
         let result = self.builder.build_left_shift(lhs, rhs, "").unwrap();
         let instr = result.as_instruction().unwrap();
-        instr.set_no_unsigned_wrap_flag(nuw);
-        instr.set_no_signed_wrap_flag(nsw);
+        instr.set_no_unsigned_wrap_flag(nuw).unwrap();
+        instr.set_no_signed_wrap_flag(nsw).unwrap();
         result
     }
 
@@ -344,7 +349,11 @@ impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
             .builder
             .build_right_shift(lhs, rhs, signed, "")
             .unwrap();
-        result.as_instruction().unwrap().set_exact_flag(exact);
+        result
+            .as_instruction()
+            .unwrap()
+            .set_exact_flag(exact)
+            .unwrap();
         result
     }
 
@@ -359,7 +368,11 @@ impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
     /// The result is poison if `disjoint` is true and both inputs have a one in the same bit position.
     pub fn or(&self, lhs: IntValue<'ctx>, rhs: IntValue<'ctx>, disjoint: bool) -> IntValue<'ctx> {
         let result = self.builder.build_or(lhs, rhs, "").unwrap();
-        result.as_instruction().unwrap().set_disjoint_flag(disjoint);
+        result
+            .as_instruction()
+            .unwrap()
+            .set_disjoint_flag(disjoint)
+            .unwrap();
         result
     }
 
@@ -371,23 +384,24 @@ impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
     /* MEMORY ACCESS */
 
     /// Alloca.
-    pub fn alloca(&self, ty: TyId, name: &str) -> PointerValue<'ctx> {
-        let layout = self.ty_ctx.layout_of(ty);
-        let ty = self.ty_i8().array_type(layout.size);
+    pub fn alloca(&self, size: u32, align: u32) -> PointerValue<'ctx> {
+        let ty = self.ty_i8().array_type(size);
         // TODO: Use b8 instead of i8?
-        let result = self.builder.build_alloca(ty, name).unwrap();
+        let result = self.builder.build_alloca(ty, "").unwrap();
         result
             .as_instruction()
             .unwrap()
-            .set_alignment(layout.align)
+            .set_alignment(align)
             .unwrap();
         result
     }
 
+    /// TODO: align?
     pub fn load<T: BasicType<'ctx>>(&self, ty: T, src: PointerValue<'ctx>) -> BasicValueEnum<'ctx> {
         self.builder.build_load(ty, src, "").unwrap()
     }
 
+    /// TODO: align?
     pub fn store<V: BasicValue<'ctx>>(&self, dst: PointerValue<'ctx>, value: V) {
         self.builder.build_store(dst, value).unwrap();
     }
@@ -395,7 +409,6 @@ impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
     // fence??
     // cmpxchg?
 
-    // TODO: improve API?
     pub fn atomicrmw(
         &self,
         operation: AtomicRMWBinOp,
@@ -445,8 +458,8 @@ impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
     ) -> IntValue<'ctx> {
         let result = self.builder.build_int_truncate(value, target, "").unwrap();
         let instr = result.as_instruction().unwrap();
-        instr.set_no_unsigned_wrap_flag(nuw);
-        instr.set_no_signed_wrap_flag(nsw);
+        instr.set_no_unsigned_wrap_flag(nuw).unwrap();
+        instr.set_no_signed_wrap_flag(nsw).unwrap();
         result
     }
 
@@ -640,6 +653,30 @@ impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
         self.gep(base, offset.into())
     }
 
+    pub fn cast_to(
+        &self,
+        ty: TyId,
+        cast: Cast,
+        value: BasicValueEnum<'ctx>,
+    ) -> BasicValueEnum<'ctx> {
+        let scratch = self.alloca(cast.size(), cast.align());
+        self.write(ty, scratch, value);
+        self.load(cast.llvm_ty(self), scratch)
+    }
+
+    pub fn cast_from(
+        &self,
+        ty: TyId,
+        cast: Cast,
+        dst: PointerValue<'ctx>,
+        value: BasicValueEnum<'ctx>,
+    ) {
+        let scratch = self.alloca(cast.size(), cast.align());
+        self.store(scratch, value);
+        let layout = self.ty_ctx.layout_of(ty);
+        self.memcpy(dst, scratch, layout.size, layout.align);
+    }
+
     pub fn read(&self, ty: TyId, place: PointerValue<'ctx>) -> BasicValueEnum<'ctx> {
         match self.ty_ctx.ty(ty) {
             Ty::Int | Ty::UInt => self.load(self.ty_i64(), place),
@@ -662,7 +699,8 @@ impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
                 self.store(dst, value)
             }
             Ty::Tuple(_) | Ty::Func(_, _) | Ty::Named { .. } => {
-                self.memcpy(ty, dst, value.into_pointer_value())
+                let layout = self.ty_ctx.layout_of(ty);
+                self.memcpy(dst, value.into_pointer_value(), layout.size, layout.align)
             }
             Ty::Var(_) | Ty::IntVar(_) => panic!("ICE: Type variable in codegen"),
         }
@@ -675,8 +713,9 @@ impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
                 self.write(ty, dst, value);
             }
             Ty::Tuple(field_tys) => {
-                let func = self.fields_copy(ty, field_tys);
-                self.call(func, &[dst.into(), src.into()]);
+                let func = self.fields_copy(ty, field_tys.iter().map(|(f, ty)| (f, *ty)));
+                let sig = Self::copy_func_sig(self.ty_ctx);
+                self.call(func, Some(sig), &[dst.into(), src.into()]);
             }
             Ty::Func(_, _) => {
                 // TODO: Rewrite
@@ -708,8 +747,9 @@ impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
                 //     .unwrap();
             }
             Ty::Named { fields, .. } => {
-                let func = self.fields_copy(ty, fields.iter());
-                self.call(func, &[dst.into(), src.into()]);
+                let func = self.fields_copy(ty, fields.iter().map(|(f, i)| (f, i.ty)));
+                let sig = Self::copy_func_sig(self.ty_ctx);
+                self.call(func, Some(sig), &[dst.into(), src.into()]);
             }
             Ty::Var(_) | Ty::IntVar(_) => panic!("ICE: Type variable in codegen"),
         }
@@ -719,8 +759,9 @@ impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
         match self.ty_ctx.ty(ty) {
             Ty::Int | Ty::UInt | Ty::Byte | Ty::Float | Ty::Bool | Ty::Ptr => {} // Trivial types.
             Ty::Tuple(field_tys) => {
-                let func = self.fields_drop(ty, field_tys);
-                self.call(func, &[place.into()]);
+                let func = self.fields_drop(ty, field_tys.iter().map(|(f, ty)| (f, *ty)));
+                let sig = Self::drop_func_sig(self.ty_ctx);
+                self.call(func, Some(sig), &[place.into()]);
             }
             Ty::Func(_, _) => {
                 // TODO: Rewrite
@@ -750,8 +791,9 @@ impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
                 //     .unwrap();
             }
             Ty::Named { fields, .. } => {
-                let func = self.fields_drop(ty, fields.values());
-                self.call(func, &[place.into()]);
+                let func = self.fields_drop(ty, fields.iter().map(|(f, i)| (f, i.ty)));
+                let sig = Self::drop_func_sig(self.ty_ctx);
+                self.call(func, Some(sig), &[place.into()]);
             }
             Ty::Var(_) | Ty::IntVar(_) => panic!("ICE: Type variable in codegen"),
         }
@@ -778,8 +820,9 @@ impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
                 rhs.into_float_value(),
             ),
             Ty::Tuple(field_tys) => {
-                let func = self.fields_equals(ty, field_tys);
-                self.call(func, &[lhs.into(), rhs.into()])
+                let func = self.fields_equals(ty, field_tys.iter().map(|(f, ty)| (f, *ty)));
+                let sig = Self::equals_func_sig(self.ty_ctx);
+                self.call(func, Some(sig), &[lhs.into(), rhs.into()])
                     .unwrap()
                     .into_int_value()
             }
@@ -794,8 +837,9 @@ impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
                 self.cmp_int(IntPredicate::EQ, lhs_func, rhs_func)
             }
             Ty::Named { fields, .. } => {
-                let func = self.fields_equals(ty, fields.values());
-                self.call(func, &[lhs.into(), rhs.into()])
+                let func = self.fields_equals(ty, fields.iter().map(|(f, i)| (f, i.ty)));
+                let sig = Self::equals_func_sig(self.ty_ctx);
+                self.call(func, Some(sig), &[lhs.into(), rhs.into()])
                     .unwrap()
                     .into_int_value()
             }
@@ -814,8 +858,8 @@ impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
 
     pub fn panic(&self, msg: &str) {
         let msg = self.global_string(msg);
-        let panic = self.func_panic();
-        self.call(panic, &[msg.into()]);
+        self.call(self.func_printf(), None, &[msg.into()]);
+        self.call(self.func_abort(), None, &[]);
         self.unreachable();
     }
 
@@ -826,17 +870,16 @@ impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
             self.const_ptr_dangling(ty)
         } else {
             let malloc = self.func_malloc();
-            self.call(malloc, &[self.const_u64(layout.size.into()).into()])
+            self.call(malloc, None, &[self.const_u64(layout.size.into()).into()])
                 .unwrap()
                 .into_pointer_value()
         }
     }
 
-    pub fn memcpy(&self, ty: TyId, dst: PointerValue<'ctx>, src: PointerValue<'ctx>) {
-        let layout = self.ty_ctx.layout_of(ty);
-        let size = self.const_u64(layout.size.into());
+    pub fn memcpy(&self, dst: PointerValue<'ctx>, src: PointerValue<'ctx>, size: u32, align: u32) {
+        let size = self.const_u64(size.into());
         self.builder
-            .build_memcpy(dst, layout.align, src, layout.align, size)
+            .build_memcpy(dst, align, src, align, size)
             .unwrap();
     }
 }

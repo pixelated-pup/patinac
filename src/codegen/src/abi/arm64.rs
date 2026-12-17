@@ -51,12 +51,12 @@ fn param_abi(ty_ctx: &TyContext, ty: TyId, is_macos: bool, is_ret: bool) -> Para
                 PassMode::Pointer(ParamAttrs::ptr_attrs(is_ret))
             } else {
                 PassMode::Cast(
-                    Cast::array(RegKind::Int, layout.size / 8),
+                    Cast::array(RegKind::Int(8), layout.size / 8),
                     ParamAttrs::empty(),
                 )
             }
         }
-        Ty::Func(_, _) => PassMode::Cast(Cast::array(RegKind::Int, 2), ParamAttrs::empty()),
+        Ty::Func(_, _) => PassMode::Cast(Cast::array(RegKind::Int(8), 2), ParamAttrs::empty()),
         Ty::Named { fields, .. } => {
             let layout = ty_ctx.layout_of(ty);
 
@@ -132,7 +132,7 @@ fn param_abi(ty_ctx: &TyContext, ty: TyId, is_macos: bool, is_ret: bool) -> Para
                 PassMode::Pointer(ParamAttrs::ptr_attrs(is_ret))
             } else {
                 PassMode::Cast(
-                    Cast::array(RegKind::Int, layout.size / 8),
+                    Cast::array(RegKind::Int(8), layout.size / 8),
                     ParamAttrs::empty(),
                 )
             }
