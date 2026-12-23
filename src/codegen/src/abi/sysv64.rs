@@ -76,9 +76,7 @@ fn classify(ty_ctx: &TyContext, ty: TyId) -> Class {
             classify_aggregate(ty_ctx, ty, field_tys.iter().map(|(id, ty)| (id, *ty)))
         }
         Ty::Func(_, _) => Class::Pair([CoreClass::Int, CoreClass::Int]),
-        Ty::Named { fields, .. } => {
-            classify_aggregate(ty_ctx, ty, fields.iter().map(|(id, field)| (id, field.ty)))
-        }
+        Ty::Adt { .. } => classify_aggregate(ty_ctx, ty, ty_ctx.field_tys(ty)),
         Ty::Var(_) | Ty::IntVar(_) => panic!("ICE: Type variable in codegen"),
     }
 }

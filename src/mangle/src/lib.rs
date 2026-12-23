@@ -112,7 +112,7 @@ fn mangle_ty(pkg: &Package, ty_ctx: &TyContext, ty: TyId, buf: &mut String) {
             buf.push('E');
             mangle_ty(pkg, ty_ctx, *ret_ty, buf);
         }
-        Ty::Named { ident, module, .. } => mangle_module_item(pkg, *module, *ident, buf),
+        Ty::Adt { ident, module, .. } => mangle_module_item(pkg, *module, *ident, buf),
         Ty::Var(_) | Ty::IntVar(_) => panic!("ICE: Tried to mangle type variable"),
     }
 }

@@ -103,15 +103,16 @@ fn lower_const(
 }
 
 fn lower_ctor(ty_ctx: &TyContext, ty: TyId) -> Func {
-    let Ty::Named { fields, ctor, .. } = ty_ctx.ty(ty) else {
+    let Ty::Adt { .. } = ty_ctx.ty(ty) else {
         unreachable!("ICE: Attempted to lower constructor for non-named type")
     };
+    let variant = ty_ctx.variant(ty);
 
-    let mut func = Func::new(fields.len(), ty);
+    let mut func = Func::new(variant.fields.len(), ty);
     let entry = func.add_block();
 
     let dst = func.ret_place();
-    for (id, field) in fields {
+    for (id, field) in &variant.fields {
         // Add the local corresponding to the parameter for this field.
         let local = func.add_local(Local {
             ident: Some(field.ident),
@@ -198,7 +199,7 @@ impl<'ext, 'mir, 'func> LowerInfo<'ext, 'mir, 'func> {
             None => {
                 let info = self.hir.var(var);
                 assert!(
-                    info.global_id.is_none(),
+                    info.def_id.is_none(),
                     "Variables representing top-level items should not be lowered to MIR locals"
                 );
                 let local = self.func.add_local(Local {

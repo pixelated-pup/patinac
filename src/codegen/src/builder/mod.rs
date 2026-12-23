@@ -661,7 +661,7 @@ impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
             Ty::Bool => self.load(self.ty_bool(), place),
             Ty::Float => self.load(self.ty_double(), place),
             Ty::Ptr => self.load(self.ty_ptr(), place),
-            Ty::Tuple(_) | Ty::Func(_, _) | Ty::Named { .. } => place.as_basic_value_enum(),
+            Ty::Tuple(_) | Ty::Func(_, _) | Ty::Adt { .. } => place.as_basic_value_enum(),
             Ty::Var(_) | Ty::IntVar(_) => panic!("ICE: Type variable in codegen"),
         }
     }
@@ -675,7 +675,7 @@ impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
             Ty::Int | Ty::UInt | Ty::Byte | Ty::Float | Ty::Bool | Ty::Ptr => {
                 self.store(dst, value)
             }
-            Ty::Tuple(_) | Ty::Func(_, _) | Ty::Named { .. } => {
+            Ty::Tuple(_) | Ty::Func(_, _) | Ty::Adt { .. } => {
                 let layout = self.ty_ctx.layout_of(ty);
                 self.memcpy(dst, value.into_pointer_value(), layout.size, layout.align)
             }
@@ -699,8 +699,8 @@ impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
                 let sig = Self::copy_func_sig(self.ty_ctx);
                 self.call(func, Some(sig), &[dst.into(), src.into()]);
             }
-            Ty::Named { fields, .. } => {
-                let func = self.fields_copy(ty, fields.iter().map(|(f, i)| (f, i.ty)));
+            Ty::Adt { .. } => {
+                let func = self.fields_copy(ty, self.ty_ctx.field_tys(ty));
                 let sig = Self::copy_func_sig(self.ty_ctx);
                 self.call(func, Some(sig), &[dst.into(), src.into()]);
             }
@@ -721,8 +721,8 @@ impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
                 let sig = Self::drop_func_sig(self.ty_ctx);
                 self.call(func, Some(sig), &[place.into()]);
             }
-            Ty::Named { fields, .. } => {
-                let func = self.fields_drop(ty, fields.iter().map(|(f, i)| (f, i.ty)));
+            Ty::Adt { .. } => {
+                let func = self.fields_drop(ty, self.ty_ctx.field_tys(ty));
                 let sig = Self::drop_func_sig(self.ty_ctx);
                 self.call(func, Some(sig), &[place.into()]);
             }
@@ -767,8 +767,8 @@ impl<'ext, 'module, 'ctx> Builder<'ext, 'module, 'ctx> {
                 // Test whether the function pointers are equal.
                 self.cmp_int(IntPredicate::EQ, lhs_func, rhs_func)
             }
-            Ty::Named { fields, .. } => {
-                let func = self.fields_equals(ty, fields.iter().map(|(f, i)| (f, i.ty)));
+            Ty::Adt { .. } => {
+                let func = self.fields_equals(ty, self.ty_ctx.field_tys(ty));
                 let sig = Self::equals_func_sig(self.ty_ctx);
                 self.call(func, Some(sig), &[lhs.into(), rhs.into()])
                     .unwrap()

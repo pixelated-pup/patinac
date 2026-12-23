@@ -15,12 +15,10 @@ impl LowerInfo<'_, '_, '_> {
     /// The resulting expression has an indefinite lifetime.
     pub fn lower_as_expr(&mut self, expr_id: ExprId) -> mir::Expr {
         match &self.hir.expr(expr_id).kind {
-            ExprKind::Var(var) if let Some(def) = self.hir.var(*var).global_id => {
-                mir::Expr::Closure {
-                    body: def,
-                    env: Value::Zst(self.ty_ctx.unit()),
-                }
-            }
+            ExprKind::Var(var) if let Some(def) = self.hir.var(*var).def_id => mir::Expr::Closure {
+                body: def,
+                env: Value::Zst(self.ty_ctx.unit()),
+            },
             ExprKind::Infix(op, lhs, rhs)
                 if !matches!(op, hir::InfixOp::And | hir::InfixOp::Or) =>
             {
@@ -36,7 +34,7 @@ impl LowerInfo<'_, '_, '_> {
             }
             ExprKind::Call { callee, args } => {
                 let callee = match &self.hir.expr(*callee).kind {
-                    ExprKind::Var(var) if let Some(def) = self.hir.var(*var).global_id => {
+                    ExprKind::Var(var) if let Some(def) = self.hir.var(*var).def_id => {
                         Callee::Direct(def)
                     }
                     _ => Callee::Closure(self.lower_as_value(*callee)),
@@ -141,14 +139,18 @@ impl LowerInfo<'_, '_, '_> {
     pub fn lower_as_place(&mut self, expr_id: ExprId) -> Place {
         let expr = self.hir.expr(expr_id);
         match &expr.kind {
-            ExprKind::Var(var) if self.hir.var(*var).global_id.is_none() => {
+            ExprKind::Var(var) if self.hir.var(*var).def_id.is_none() => {
                 Place::local(self.lower_local(*var))
             }
             ExprKind::Field { base, field } => {
-                let Ty::Named { fields, .. } = self.ty_ctx.ty(self.hir.expr(*base).ty) else {
+                let ty = self.hir.expr(*base).ty;
+                let Ty::Adt { .. } = self.ty_ctx.ty(ty) else {
                     unreachable!("field access of non-record type")
                 };
-                let id = fields
+                let id = self
+                    .ty_ctx
+                    .variant(ty)
+                    .fields
                     .iter()
                     .find_map(|(id, f)| (f.ident == field.ident).then_some(id))
                     .expect("ICE: Missing Field")

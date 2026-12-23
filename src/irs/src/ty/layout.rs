@@ -66,9 +66,7 @@ impl TyContext {
                 uninhabited: false,
                 fields: None,
             },
-            Ty::Named { fields, .. } => {
-                self.layout_of_aggregate(fields.iter().map(|(field, info)| (field, info.ty)))
-            }
+            Ty::Adt { .. } => self.layout_of_aggregate(self.field_tys(ty)),
             Ty::Var(_) | Ty::IntVar(_) => panic!("Attempted to compute layout of type variable"),
         };
         self.layouts.borrow_mut().insert(ty, layout.clone());
@@ -120,13 +118,17 @@ impl TyContext {
         self.layout_of(ty).is_zst()
     }
 
-    /// True if the type has no drop code and can be bitwise copied.
+    /// True if the type can just be bitwise copied without any additional code.
     pub fn is_trivial(&self, ty: TyId) -> bool {
         match self.ty(ty) {
             Ty::Int | Ty::UInt | Ty::Byte | Ty::Float | Ty::Bool | Ty::Ptr => true,
             Ty::Tuple(field_tys) => field_tys.iter().all(|(_, ty)| self.is_trivial(*ty)),
             Ty::Func(_, _) => false,
-            Ty::Named { fields, .. } => fields.values().all(|field| self.is_trivial(field.ty)),
+            // Ty::Adt { .. } => self.variants[ty]
+            //     .iter()
+            //     .flat_map(|v| v.fields.values())
+            //     .all(|f| self.is_trivial(f.ty)),
+            Ty::Adt { .. } => self.field_tys(ty).all(|(_, ty)| self.is_trivial(ty)),
             Ty::Var(_) | Ty::IntVar(_) => panic!("ICE: Type variables in codegen"),
         }
     }

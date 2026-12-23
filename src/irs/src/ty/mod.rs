@@ -23,7 +23,7 @@ use ds::{
 };
 use ident::Ident;
 
-use crate::{ModuleId, hir::VarId};
+use crate::ModuleId;
 use layout::Layout;
 
 /// Interns and unifies types.
@@ -31,6 +31,9 @@ pub struct TyContext {
     store: OrderMap<Ty, TyId, FoldRandomState>,
     unif_table: RefCell<UnifTable<TyId>>,
     layouts: RefCell<SideArena<TyId, Layout>>,
+    /// The variants of each [ADT][Ty::Adt].
+    /// TODO: Support multiple variants.
+    variants: SideArena<TyId, Variant>,
     defs: Arena<DefId, DefInfo>,
     main: Option<DefId>,
     int: TyId,
@@ -70,6 +73,7 @@ impl TyContext {
             store,
             unif_table: RefCell::new(unif_table),
             layouts: RefCell::default(),
+            variants: SideArena::new(),
             defs: Arena::new(),
             main: None,
             int,
@@ -159,6 +163,18 @@ impl TyContext {
     pub fn unify(&self, a: TyId, b: TyId) {
         self.unif_table.borrow_mut().unify(a, b);
     }
+
+    /// Returns the variant of an ADT.
+    ///
+    /// # Panics
+    /// Panics if the type is not an ADT.
+    pub fn variant(&self, ty: TyId) -> &Variant {
+        &self.variants[ty]
+    }
+
+    pub fn field_tys(&self, ty: TyId) -> impl Iterator<Item = (FieldId, TyId)> {
+        self.variant(ty).fields.iter().map(|(f, i)| (f, i.ty))
+    }
 }
 
 impl TyContext {
@@ -195,40 +211,6 @@ impl Default for TyContext {
 }
 
 new_id_type! {
-    /// An ID representing a top-level definition. Information about the definition can be acquired through [`TyContext::def`].
-    pub struct DefId;
-}
-
-/// Information about a top-level definition.
-#[derive(Debug)]
-pub struct DefInfo {
-    /// The name of the definition.
-    pub ident: Ident,
-    /// The module containing the definition.
-    pub module: ModuleId,
-    /// The parent that contains this definition, used for name mangling.
-    /// If this is `None`, the `module` is used in the mangled name instead.
-    pub parent: Option<Parent>,
-    /// The type information for the definition's parameters.
-    /// Empty if it's a constant.
-    pub params: Vec<Param>,
-    /// The return type of the definiton if it's a function,
-    /// or the type of the definition if it's a constant.
-    pub ret_ty: TyId,
-    /// Whether this function should use the C ABI.
-    pub is_c_abi: bool,
-}
-
-#[derive(Clone, Copy, Debug)]
-/// The parent of a definition.
-pub enum Parent {
-    /// An impl block for the given type.
-    Impl(TyId),
-    /// Another definition. Used for closures.
-    Def(DefId),
-}
-
-new_id_type! {
     /// An ID representing an interned type. Information about the type can be acquired through [`TyContext::ty`].
     pub struct TyId;
 }
@@ -259,16 +241,12 @@ pub enum Ty {
     Tuple(Arena<FieldId, TyId>),
     /// A first-class function value, implemented as a closure.
     Func(Vec<Param>, TyId),
-    /// A user-defined type, such as a `record` or `union`.
-    Named {
+    /// A user-defined type.
+    Adt {
         /// The name of the type.
         ident: Ident,
         /// Whether the type is opaque (meaning it's fields/variants are private).
         opaque: bool,
-        /// The fields of the type.
-        fields: Arena<FieldId, Field>,
-        /// The ID of the type's constructor function.
-        ctor: VarId,
         /// The module containing the type's definition.
         module: ModuleId,
     },
@@ -278,6 +256,14 @@ pub enum Ty {
     /// A type variable, standing in for an integer. Used during type inference.
     /// Stores it's own ID, so that it's distinct from every other `IntVar`.
     IntVar(TyId),
+}
+
+/// A variant of an [ADT][Ty::Adt].
+pub struct Variant {
+    /// The fields of this variant.
+    pub fields: Arena<FieldId, Field>,
+    /// The constructor function for this variant.
+    pub ctor: DefId,
 }
 
 new_id_type! {
@@ -332,7 +318,7 @@ impl Display for TyDisplay<'_> {
                 let params = params.iter().map(|param| param.display(ctx)).join(", ");
                 write!(f, "Fn({params}) -> {}", ret_ty.display(ctx))
             }
-            Ty::Named { ident, .. } => ident.fmt(f),
+            Ty::Adt { ident, .. } => ident.fmt(f),
             Ty::Var(id) => write!(f, "?{}", id.0),
             Ty::IntVar(_) => write!(f, "{{int}}"),
         }
@@ -351,4 +337,38 @@ impl Display for ParamDisplay<'_> {
         }
         param.ty.display(ctx).fmt(f)
     }
+}
+
+new_id_type! {
+    /// An ID representing a top-level definition. Information about the definition can be acquired through [`TyContext::def`].
+    pub struct DefId;
+}
+
+/// Information about a top-level definition.
+#[derive(Debug)]
+pub struct DefInfo {
+    /// The name of the definition.
+    pub ident: Ident,
+    /// The module containing the definition.
+    pub module: ModuleId,
+    /// The parent that contains this definition, used for name mangling.
+    /// If this is `None`, the `module` is used in the mangled name instead.
+    pub parent: Option<Parent>,
+    /// The type information for the definition's parameters.
+    /// Empty if it's a constant.
+    pub params: Vec<Param>,
+    /// The return type of the definiton if it's a function,
+    /// or the type of the definition if it's a constant.
+    pub ret_ty: TyId,
+    /// Whether this function should use the C ABI.
+    pub is_c_abi: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+/// The parent of a definition.
+pub enum Parent {
+    /// An impl block for the given type.
+    Impl(TyId),
+    /// Another definition. Used for closures.
+    Def(DefId),
 }

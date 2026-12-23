@@ -275,7 +275,7 @@ impl ResolveInfo<'_, '_, '_> {
             ExprKind::Var(path) => {
                 // Unbound variables are either parameters, which don't need capturing, or actually unbound, which will produce an error anyway.
                 if let Ok(id) = self.scopes.resolve_var(path.as_slice())
-                    && self.hir.var(id).global_id.is_none()
+                    && self.hir.var(id).def_id.is_none()
                 {
                     captures.insert(id);
                 }

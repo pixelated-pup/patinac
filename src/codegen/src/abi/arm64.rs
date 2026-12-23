@@ -57,7 +57,7 @@ fn param_abi(ty_ctx: &TyContext, ty: TyId, is_macos: bool, is_ret: bool) -> Para
             }
         }
         Ty::Func(_, _) => PassMode::Cast(Cast::array(RegKind::Int(8), 2), ParamAttrs::empty()),
-        Ty::Named { fields, .. } => {
+        Ty::Adt { .. } => {
             let layout = ty_ctx.layout_of(ty);
 
             /* TODO: Better/correct HFA calculations */
@@ -120,9 +120,12 @@ fn param_abi(ty_ctx: &TyContext, ty: TyId, is_macos: bool, is_ret: bool) -> Para
             //         Ok(result)
             //     }
 
+            let variant = ty_ctx.variant(ty);
             if layout.is_zst() {
                 PassMode::Ignore
-            } else if fields.len() <= 4 && fields.values().all(|f| f.ty == ty_ctx.float()) {
+            } else if variant.fields.len() <= 4
+                && variant.fields.values().all(|f| f.ty == ty_ctx.float())
+            {
                 // HFA
                 PassMode::Cast(
                     Cast::consecutive(RegKind::Float, layout.size / 8),

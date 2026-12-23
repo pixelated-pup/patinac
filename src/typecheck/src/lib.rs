@@ -67,13 +67,9 @@ impl TypeChecker<'_, '_, '_> {
     fn unify_ty_ty(&self, lhs: TyId, rhs: TyId, span: Range<u32>, module: ModuleId) {
         fn occurs_check(ty_ctx: &TyContext, ty: TyId, var: TyId) -> bool {
             match ty_ctx.ty(ty) {
-                Ty::Int
-                | Ty::UInt
-                | Ty::Byte
-                | Ty::Float
-                | Ty::Bool
-                | Ty::Ptr
-                | Ty::Named { .. } => false,
+                Ty::Int | Ty::UInt | Ty::Byte | Ty::Float | Ty::Bool | Ty::Ptr | Ty::Adt { .. } => {
+                    false
+                }
                 Ty::Tuple(field_tys) => field_tys.values().any(|&ty| occurs_check(ty_ctx, ty, var)),
                 Ty::Func(params, ret_ty) => {
                     occurs_check(ty_ctx, *ret_ty, var)
@@ -125,7 +121,7 @@ impl TypeChecker<'_, '_, '_> {
                     }
                 }
             }
-            (Ty::Named { .. }, Ty::Named { .. }) if lhs == rhs => {}
+            (Ty::Adt { .. }, Ty::Adt { .. }) if lhs == rhs => {}
             (Ty::IntVar(lhs_var), Ty::IntVar(rhs_var)) | (Ty::Var(lhs_var), Ty::Var(rhs_var)) => {
                 self.ty_ctx.unify(*lhs_var, *rhs_var);
             }
@@ -175,7 +171,7 @@ impl TypeChecker<'_, '_, '_> {
 
 fn check_inferred(ty_ctx: &TyContext, ty: TyId) -> bool {
     match ty_ctx.ty(ty) {
-        Ty::Int | Ty::UInt | Ty::Byte | Ty::Float | Ty::Bool | Ty::Ptr | Ty::Named { .. } => true,
+        Ty::Int | Ty::UInt | Ty::Byte | Ty::Float | Ty::Bool | Ty::Ptr | Ty::Adt { .. } => true,
         Ty::Tuple(field_tys) => field_tys.values().all(|&ty| check_inferred(ty_ctx, ty)),
         Ty::Func(params, ret_ty) => {
             check_inferred(ty_ctx, *ret_ty)

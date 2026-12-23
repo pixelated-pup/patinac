@@ -114,8 +114,8 @@ pub struct Var {
     pub mutable: bool,
     /// The type of the variable. May be `Var` prior to inference.
     pub ty: TyId,
-    /// The definition represented by this variable, if it's global.
-    pub global_id: Option<DefId>,
+    /// The definition represented by this variable, if it is a global definition.
+    pub def_id: Option<DefId>,
     /// The module containing the variable's declaration.
     pub module: ModuleId,
 }

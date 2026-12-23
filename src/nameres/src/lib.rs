@@ -65,7 +65,11 @@ impl ResolveInfo<'_, '_, '_> {
 
         let mut ty_ids = Vec::new();
         for ty in &ast.ty_items {
-            let id = self.ty_ctx.fresh_var();
+            let id = self.ty_ctx.intern_ty(ty::Ty::Adt {
+                ident: ty.ident.ident,
+                opaque: ty.opaque,
+                module,
+            });
             let vis = if ty.public {
                 Visibility::Public
             } else {
@@ -104,7 +108,7 @@ impl ResolveInfo<'_, '_, '_> {
                 let id = self.hir.add_var(Var {
                     ident: def.ident,
                     mutable: false,
-                    global: true,
+                    def_id: Some(def_id),
                     module: self.scopes.module(),
                 });
                 let vis = if def.public {
@@ -151,6 +155,36 @@ impl ResolveInfo<'_, '_, '_> {
         //         self.err(e, *span);
         //     }
         // }
+    }
+
+    fn resolve_items(&mut self, module: ModuleId) {
+        for &child in &self.package.get(module).children {
+            self.resolve_module(child, false);
+        }
+
+        self.scopes.set_module(module);
+
+        let ast = &self.asts[module];
+
+        let mut ty_ids = Vec::new();
+        for ty in &ast.ty_items {
+            let id = self.hir.fresh_var();
+            let vis = if ty.public {
+                Visibility::Public
+            } else {
+                Visibility::Private
+            };
+            if self.scopes.add_ty(vis, ty.ident.ident, id).is_some() {
+                self.err(
+                    ErrorKind::DuplicateItem(ItemKind::Type, ty.ident.ident),
+                    ty.ident.span,
+                );
+            }
+            ty_ids.push((ty, id));
+        }
+        for (ty, id) in ty_ids {
+            self.resolve_ty_item(ty, id);
+        }
     }
 
     fn resolve_module(&mut self, module: ModuleId, is_root: bool) {

@@ -177,16 +177,20 @@ impl TypeChecker<'_, '_, '_> {
         let base = self.hir.expr(base);
 
         match self.ty_ctx.ty(base_ty) {
-            Ty::Named { opaque, module, .. } if *opaque && *module != base.module => {
+            Ty::Adt { opaque, module, .. } if *opaque && *module != base.module => {
                 self.report(ErrorKind::OpaqueType(base_ty), base.span, base.module);
             }
-            Ty::Named { fields, .. }
-                if let Some((id, field)) =
-                    fields.iter().find(|(_, f)| f.ident == field_name.ident) =>
+            Ty::Adt { .. }
+                if let Some((id, field)) = self
+                    .ty_ctx
+                    .variant(base_ty)
+                    .fields
+                    .iter()
+                    .find(|(_, f)| f.ident == field_name.ident) =>
             {
                 self.unify_ty_ty(field_ty, field.ty, span, base.module);
             }
-            Ty::Named { .. } => {
+            Ty::Adt { .. } => {
                 self.report(
                     ErrorKind::NoSuchField(base_ty, field_name.ident),
                     field_name.span,

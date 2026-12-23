@@ -139,7 +139,7 @@ impl ParamAbi {
                 Ty::Float => Some(builder.ty_double().into()),
                 Ty::Bool => Some(builder.ty_bool().into()),
                 Ty::Ptr => Some(builder.ty_ptr().into()),
-                Ty::Tuple(_) | Ty::Func(_, _) | Ty::Named { .. } => {
+                Ty::Tuple(_) | Ty::Func(_, _) | Ty::Adt { .. } => {
                     panic!("only scalar types can be passed directly")
                 }
                 Ty::Var(_) | Ty::IntVar(_) => panic!("type variable in codegen"),

@@ -29,7 +29,7 @@ fn param_abi(ty_ctx: &TyContext, ty: TyId, is_ret: bool) -> ParamAbi {
     let mode = match ty_ctx.ty(ty) {
         Ty::Int | Ty::UInt | Ty::Float | Ty::Ptr => PassMode::Direct(ParamAttrs::NoUndef),
         Ty::Byte | Ty::Bool => PassMode::Direct(ParamAttrs::NoUndef | ParamAttrs::ZeroExt),
-        Ty::Tuple(_) | Ty::Named { .. } => {
+        Ty::Tuple(_) | Ty::Adt { .. } => {
             if let size @ (1 | 2 | 4 | 8) = ty_ctx.layout_of(ty).size {
                 PassMode::Cast(Cast::single(RegKind::Int(size)), ParamAttrs::empty())
             } else {
